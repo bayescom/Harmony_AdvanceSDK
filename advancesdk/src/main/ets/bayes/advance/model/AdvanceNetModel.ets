@@ -191,6 +191,8 @@ export class AdvanceSupplierModel {
 export class AdvanceSettingModel {
   bidding_type: number = 0 // 聚合竞价模式：0表示普通竞价，1 为 GroMore 竞价
   parallel_timeout: number = 5000 // SDK并行请求总体超时时长(ms)  默认值 5000
+  enable_strategy_cache: number = 0 // 1 表示启用策略缓存
+  strategy_cache_duration: number = 86400 // 有效期（秒），启用后缺省或为 0 时使用 24 小时
   // 并行策略组，该字段返回值为int型二维数组，每一组代表组内对应优先级的渠道需要并行，各个组之间需要串行
   parallel_group: number[][] = []
   // 需要进行headbidding的渠道SDK （存放is_head_bidding = 1 的 suppliers）
@@ -204,6 +206,8 @@ export class AdvanceSettingModel {
 
     model.bidding_type = json.bidding_type ?? model.bidding_type
     model.parallel_timeout = json.parallel_timeout ?? model.parallel_timeout
+    model.enable_strategy_cache = json.enable_strategy_cache ?? model.enable_strategy_cache
+    model.strategy_cache_duration = json.strategy_cache_duration || model.strategy_cache_duration
     model.parallel_group = json.parallel_group ?? model.parallel_group
     model.head_bidding_group = json.head_bidding_group ?? model.head_bidding_group
     return model

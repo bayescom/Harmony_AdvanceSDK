@@ -34,6 +34,7 @@ stubs.set(at('advance/net/AdvanceNetwork'), {
   default: { shared: () => ({ reportUrl: async () => true }) }
 });
 stubs.set(at('advance/net/AdvanceStrategyRequest'), { AdvanceStrategyRequest: {} });
+stubs.set(at('advance/cache/AdvConfigCacheManager'), { AdvConfigCacheManager: {} });
 stubs.set('@kit.BasicServicesKit', { systemDateTime: { getTime: () => now } });
 
 function load(file) {

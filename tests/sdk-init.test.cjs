@@ -26,7 +26,14 @@ const info = { version: 'v1', custom_adn_list: [{ id: 100 }] };
 function configCacheFor(setting) {
   const values = new Map();
   return load(path.join(advance, 'cache/AdvConfigCacheManager.ets'), {
+    '@ohos.file.fs': {},
+    '@kit.ArkTS': {},
+    '@kit.BasicServicesKit': {},
     '../config/AdvanceSetting': { AdvanceSetting: { get: () => setting } },
+    '../model/AdvanceNetModel': {},
+    '../../basic/BYApp': {},
+    '../../basic/BYLog': {},
+    '../../basic/util/BYFileUtil': {},
     '../../basic/cache/BYPreferencesUtil': { BYPreferencesUtil: {
       putSync: (key, value) => values.set(key, value),
       getStringSync: (key) => values.get(key) ?? ''

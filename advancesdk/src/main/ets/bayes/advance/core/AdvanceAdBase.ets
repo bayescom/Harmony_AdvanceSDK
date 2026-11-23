@@ -1,5 +1,6 @@
 import { BYLog } from '../../basic/BYLog'
 import { AdvanceAdLoadConfig } from '../config/AdvanceAdConfig'
+import { AdvanceSetting } from '../config/AdvanceSetting'
 import {
   AdvanceError,
   ADV_ERR_ALL_ADN_FAILED,
@@ -13,7 +14,6 @@ import { AdvanceCommonAdapter } from './adn/AdvanceCommonAdapter'
 import { taskpool } from '@kit.ArkTS'
 import AdvanceNetwork from '../net/AdvanceNetwork'
 import { AdvanceUtil } from './AdvanceUtil'
-import { BYConstant } from '../../basic/BYConstant'
 import {
   AdvanceAdnLoadAdState, AdvanceAdnReportTKEventType,
 } from '../define/AdvanceDefine'
@@ -25,6 +25,7 @@ import { AdvanceADNManager } from './adn/AdvanceADNManager'
 import { systemDateTime } from '@kit.BasicServicesKit'
 import { BYUtil } from '../../basic/BYUtil'
 import { AdvanceAdCacheManager } from '../cache/AdvanceAdCacheManager'
+import { AdvConfigCacheManager } from '../cache/AdvConfigCacheManager'
 import { AdvanceADNUnitData } from '../../../../../../Index'
 
 
@@ -37,6 +38,7 @@ export abstract class AdvanceAdBase {
   private adapterMap: Map<string, AdvanceCommonAdapter> | undefined = new Map()
   private strategyModel = new AdvanceStrategyModel()
   private errorInfo = new Map<string, object>()
+  private currentRequestId: string = '' // 本次广告请求 ID
   private loadTimestamp: number = 0 // 发起请求时间戳
   private timeoutId: number = 0
   // 已根据优先级排序的第一组parallel渠道
@@ -67,27 +69,40 @@ export abstract class AdvanceAdBase {
   }
 
   protected loadStrategy(): void {
+    this.currentRequestId = this.adConfig.reqId ?? BYUtil.getReqID()
     this.loadTimestamp = systemDateTime.getTime()
-    AdvanceStrategyRequest.requestAdStrategy(this.adConfig, (err, data) => {
-      if (err) {
-        BYLog.error(TAG + err.msg)
-        this.loadStrategyFailed(err)
+    const placementId = this.adConfig.placementId
+    const cachedStrategy = AdvConfigCacheManager.strategyForAdspot(placementId)
+
+    if (cachedStrategy) {
+      this.startStrategyWithModel(cachedStrategy)
+    }
+
+    // 每次都请求最新策略；已命中缓存时，响应只用于更新下次请求的缓存。
+    AdvanceStrategyRequest.requestAdStrategy(this.adConfig, (error, strategy) => {
+      if (error || !strategy) {
+        if (!cachedStrategy) {
+          const failure = error ?? new AdvanceError(ADV_ERR_DATA_NULL, '获取到的策略信息为空')
+          this.loadStrategyFailed(failure)
+        }
         return
       }
-      if (!data) {
-        let advErr = new AdvanceError()
-        advErr.code = ADV_ERR_DATA_NULL
-        advErr.msg = '获取到得策略信息为空'
-        BYLog.error(TAG + advErr.msg)
-        this.loadStrategyFailed(advErr)
-        return
+
+      // 仅在服务端允许缓存时，将最新策略同步写入磁盘。
+      if (strategy.setting.enable_strategy_cache === 1) {
+        AdvConfigCacheManager.cacheStrategy(placementId, strategy)
       }
-      this.strategyModel = data
-      // success callback
-      // this.loadStrategySuccess(data)
-      // 执行SDK策略
-      this.loadSuppliersConcurrently()
+      if (!cachedStrategy) {
+        this.startStrategyWithModel(strategy)
+      }
     })
+
+  }
+
+  // 缓存和实时策略共用执行入口。
+  private startStrategyWithModel(strategy: AdvanceStrategyModel): void {
+    this.strategyModel = strategy
+    this.loadSuppliersConcurrently()
   }
 
   // 并发加载各个渠道SDK
@@ -495,7 +510,7 @@ export abstract class AdvanceAdBase {
         "extra": rewardVideoModel?.extra ?? "",
         "reward_amount": rewardAmount,
         "reward_name": rewardName,
-        "trans_id": this.strategyModel.reqid,
+        "trans_id": this.currentRequestId,
         "placement_id": placementId,
         "adn_channel_id": supplier.id,
         "adn_adspot_id": supplier.adspotid,
