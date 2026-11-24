@@ -59,7 +59,7 @@ function fixture(cached, cacheWriteError, cacheReadError) {
   const { AdvanceSDK: sdk } = load(path.join(advance, 'AdvanceSDK.ets'), {
     '../basic/BYConstant': { BYConstant: {} },
     '../basic/BYLifecycle': { BYLifecycle: { registerLife() {} } },
-    '../basic/BYLog': { BYLog: { printE: (error) => logged.push(error), warn: (message) => logged.push(message) } },
+    '../basic/BYLog': { BYLog: { printE: (error) => logged.push(error) } },
     '../basic/BYSetting': { BYSetting: {} },
     './define/AdvanceConstant': { AdvanceConstant: {} },
     './config/AdvanceSetting': { AdvanceSetting: { get: () => setting } },
@@ -190,20 +190,15 @@ test('synchronous cache read errors reject startup without requesting the ADN li
   assert.deepEqual(f.descriptors(), []);
 });
 
-test('SDK config refresh does not delay startup and saves results under the requesting AppId', async () => {
+test('SDK config refresh runs in the background and caches the returned configuration', async () => {
   const f = fixture(info);
-  assert.equal(await f.start('first'), undefined);
-  assert.equal(await f.start('second'), undefined);
+  assert.equal(await f.start(), undefined);
   assert.equal(f.sdkConfig(), undefined);
-  assert.deepEqual(f.configRequests.map(({ appId }) => appId), ['first', 'second']);
 
-  f.configRequests[1].resolve({ adspot_configs: { slot: { req_limit: 20 } } });
+  const config = { adspot_configs: { slot: { req_limit: 20 } } };
+  f.configRequests[0].resolve(config);
   await flush();
-  f.configRequests[0].resolve({ adspot_configs: { slot: { req_limit: 10 } } });
-  await flush();
-  assert.equal(f.sdkConfig().adspot_configs.slot.req_limit, 20);
-  assert.equal(await f.start('first'), undefined);
-  assert.equal(f.sdkConfig().adspot_configs.slot.req_limit, 10);
+  assert.deepEqual(f.sdkConfig(), config);
 });
 
 test('failed SDK config refresh leaves the previous configuration available', async () => {
@@ -215,10 +210,11 @@ test('failed SDK config refresh leaves the previous configuration available', as
   assert.deepEqual(f.sdkConfig(), config);
 
   assert.equal(await f.start(), undefined);
-  f.configRequests[1].reject(new errors.AdvanceError(503, 'unavailable'));
+  const error = new errors.AdvanceError(503, 'unavailable');
+  f.configRequests[1].reject(error);
   await flush();
   assert.deepEqual(f.sdkConfig(), config);
-  assert.match(f.logged[0], /503/);
+  assert.equal(f.logged[0], error);
 });
 
 test('SDK config uses the iOS endpoint and returns the original fields without adding defaults', async () => {

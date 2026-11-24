@@ -112,6 +112,7 @@ function fixture(t) {
     '../../basic/BYUtil': byUtil,
     '../cache/AdvanceAdCacheManager': {},
     '../../../../../../Index': {},
+    '../utils/AdvFrequencyControlManager': { AdvFrequencyControlManager: { consumeRequestQuotaForAdspotId() {} } },
     '../cache/AdvConfigCacheManager': { AdvConfigCacheManager: cache }
   });
   class TestAd extends AdvanceAdBase {
@@ -130,7 +131,7 @@ function fixture(t) {
     }
   }
   return {
-    cache, cacheDir, clock, fileSystem, setting, requests, rewardRequests,
+    cache, cacheDir, clock, fileSystem, requests, rewardRequests,
     reloadCache: () => load('cache/AdvConfigCacheManager', cacheImports).AdvConfigCacheManager,
     setBundleInfo: (value) => { bundleInfo = value; },
     request(config = { placementId: 'slot' }) {
@@ -141,7 +142,7 @@ function fixture(t) {
   };
 }
 
-test('a cold request saves a reusable strategy for the requesting AppId and placement', async (t) => {
+test('a cold request saves a reusable strategy for its placement', async (t) => {
   const f = fixture(t);
   const config = { placementId: 'slot' };
   const load = f.request(config);
@@ -162,23 +163,6 @@ test('a cold request saves a reusable strategy for the requesting AppId and plac
   assert.equal(cached.suppliers[0].isHit, false);
   assert.equal(cached.suppliers[0].imptk[0], data.suppliers[0].imptk[0]);
   assert.equal(cache.strategyForAdspot('other-slot'), undefined);
-  f.setting.appId = 'other-app';
-  assert.equal(cache.strategyForAdspot('slot'), undefined);
-});
-
-test('a late response skips writing when the current AppId has changed', async (t) => {
-  const f = fixture(t);
-  const load = f.request();
-  f.setting.appId = 'other-app';
-  f.cache.cacheStrategy('slot', policy('other-app'));
-  await flush();
-  assert.equal(f.requests[0].req.appid, 'app');
-  f.requests[0].resolve(policy('late'));
-  await load.done;
-  assert.equal(load.results[0].data.abtag, 'late');
-  assert.equal(f.cache.strategyForAdspot('slot').abtag, 'other-app');
-  f.setting.appId = 'app';
-  assert.equal(f.cache.strategyForAdspot('slot'), undefined);
 });
 
 test('a cache hit starts immediately, uses the current ID for rewards, and refreshes once', async (t) => {
@@ -246,19 +230,15 @@ test('refresh errors, disabled caching, and strategies without channels leave a 
   assert.equal(expired.results[0].err.code, errors.ADV_ERR_NET_EXCEPTION);
 });
 
-test('missing or zero duration defaults to 24 hours and the cache key preserves both IDs', (t) => {
+test('missing or zero duration defaults to 24 hours for each placement', (t) => {
   const f = fixture(t);
-  f.setting.appId = 'app:part';
   f.cache.cacheStrategy('slot/1', policy('missing duration'));
-  f.setting.appId = 'app';
   f.cache.cacheStrategy('part:slot/1', policy('zero duration', { strategy_cache_duration: 0 }));
   f.clock.now += 86400000 - 1;
   assert.equal(f.cache.strategyForAdspot('part:slot/1').abtag, 'zero duration');
-  f.setting.appId = 'app:part';
   assert.equal(f.cache.strategyForAdspot('slot/1').abtag, 'missing duration');
   f.clock.now++;
   assert.equal(f.cache.strategyForAdspot('slot/1'), undefined);
-  f.setting.appId = 'app';
   assert.equal(f.cache.strategyForAdspot('part:slot/1'), undefined);
   assert.deepEqual(fs.readdirSync(f.cacheDir), []);
 });

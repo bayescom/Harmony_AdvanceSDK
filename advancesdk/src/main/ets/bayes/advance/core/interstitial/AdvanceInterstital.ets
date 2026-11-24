@@ -64,6 +64,11 @@ export class AdvanceInterstitial extends AdvanceAdBase {
 
   showAd(windowStage?: window.WindowStage) {
     const adapter = this.winAdapter as AdvanceCommonInterstitialAdapter
+    const frequencyError = this.adspotDisplayFrequencyError()
+    if (frequencyError) {
+      this.bridge.interstitial_didAdShowFailed(adapter, frequencyError)
+      return
+    }
     if (adapter) {
       const supplier = this.matchSupplier(adapter)
       // 发起展示即删除缓存，无需等待曝光回调。
@@ -93,6 +98,7 @@ export class AdvanceInterstitial extends AdvanceAdBase {
       this.checkTarget(supplier, AdvanceAdnLoadAdState.failed, error)
     },
     interstitial_didAdShow: (adapter: AdvanceCommonInterstitialAdapter) => {
+      this.recordAdspotImpression()
       let supplier = this.matchSupplier(adapter)
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
@@ -105,6 +111,7 @@ export class AdvanceInterstitial extends AdvanceAdBase {
       this.destroyAdapters()
     },
     interstitial_didAdClick: (adapter: AdvanceCommonInterstitialAdapter) => {
+      this.recordAdspotClick()
       let supplier = this.matchSupplier(adapter)
       this.reportAdnTask(AdvanceAdnReportTKEventType.clicked, supplier)
       this.mListener?.onAdClick()

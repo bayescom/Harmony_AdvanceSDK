@@ -107,6 +107,27 @@ export class AdvanceStrategyModel {
 // 		"succeedtk": ["http:\/\/cruiser.bayescom.cn\/archon?abtag=A%5B11766%5D_%E9%BB%98%E8%AE%A4%E5%88%86%E7%BB%84%5B11791%5D&action=succeed&adspotid=10007795&appid=102767&auction_id=54cf2dda2a074d07ac39bef1ead5d4b1&bid_time=1725964755448&dinfo=eyJvcyI6MiwiaW1laSI6Ijg2MTA2OTAzNDE0NjMyNyIsInVuaXF1ZV9kZXZpY2VpZCI6Ijg2MTA2OTAzNDE0NjMyNyJ9&priority=1&reqid=54cf2dda2a074d07ac39bef1ead5d4b1&request_time=1725964754449&sdk_adspotid=952662081&sdk_id=4208&sdk_version=5.1.1&supplierid=3&track_time=__TIME__&version=3.1.0"]
 // 	}
 
+// 渠道维度的设备频控配置
+export class AdvanceSupplierRequestLimit {
+  // 单设备单日请求上限
+  device_daily_req_limit: number = 0
+  // 单设备单日有效曝光上限
+  device_daily_imp_limit: number = 0
+  // 单设备单日点击上限
+  device_daily_click_limit: number = 0
+  // 单设备请求间隔，单位毫秒
+  device_request_interval: number = 0
+
+  static fromJson(json: AdvanceSupplierRequestLimit): AdvanceSupplierRequestLimit {
+    const model = new AdvanceSupplierRequestLimit()
+    model.device_daily_req_limit = json.device_daily_req_limit ?? model.device_daily_req_limit
+    model.device_daily_imp_limit = json.device_daily_imp_limit ?? model.device_daily_imp_limit
+    model.device_daily_click_limit = json.device_daily_click_limit ?? model.device_daily_click_limit
+    model.device_request_interval = json.device_request_interval ?? model.device_request_interval
+    return model
+  }
+}
+
 // 渠道信息返回体
 export class AdvanceSupplierModel {
   id: string = ""
@@ -132,6 +153,7 @@ export class AdvanceSupplierModel {
   index: number = 0
   enable_cache: number = 0 // 1：表示需要缓存 0：表示不需要缓存
   cache_timeout: number = 1800 // 缓存时间（秒），启用缓存时默认 30 分钟
+  request_limit: AdvanceSupplierRequestLimit = new AdvanceSupplierRequestLimit() // 渠道频控信息
   // Custom ADN 相关
   is_custom_adn: number = 0; // 是否自定义渠道
   custom_params: string = ''; // 自定义JSON参数
@@ -173,6 +195,9 @@ export class AdvanceSupplierModel {
     model.index = json.index ?? model.index
     model.enable_cache = json.enable_cache ?? model.enable_cache
     model.cache_timeout = json.cache_timeout || model.cache_timeout
+    if (json.request_limit) {
+      model.request_limit = AdvanceSupplierRequestLimit.fromJson(json.request_limit)
+    }
     model.is_custom_adn = json.is_custom_adn ?? model.is_custom_adn
     model.custom_params = json.custom_params ?? model.custom_params
     return model

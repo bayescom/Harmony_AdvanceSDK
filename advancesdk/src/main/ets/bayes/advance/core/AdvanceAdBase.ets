@@ -1,6 +1,5 @@
 import { BYLog } from '../../basic/BYLog'
 import { AdvanceAdLoadConfig } from '../config/AdvanceAdConfig'
-import { AdvanceSetting } from '../config/AdvanceSetting'
 import {
   AdvanceError,
   ADV_ERR_ALL_ADN_FAILED,
@@ -26,6 +25,7 @@ import { systemDateTime } from '@kit.BasicServicesKit'
 import { BYUtil } from '../../basic/BYUtil'
 import { AdvanceAdCacheManager } from '../cache/AdvanceAdCacheManager'
 import { AdvConfigCacheManager } from '../cache/AdvConfigCacheManager'
+import { AdvFrequencyControlManager } from '../utils/AdvFrequencyControlManager'
 import { AdvanceADNUnitData } from '../../../../../../Index'
 
 
@@ -39,6 +39,8 @@ export abstract class AdvanceAdBase {
   private strategyModel = new AdvanceStrategyModel()
   private errorInfo = new Map<string, object>()
   private currentRequestId: string = '' // 本次广告请求 ID
+  private isImpressionCounted: boolean = false
+  private isClickCounted: boolean = false
   private loadTimestamp: number = 0 // 发起请求时间戳
   private timeoutId: number = 0
   // 已根据优先级排序的第一组parallel渠道
@@ -69,9 +71,16 @@ export abstract class AdvanceAdBase {
   }
 
   protected loadStrategy(): void {
+    const placementId = this.adConfig.placementId
+    // 缓存策略和实时刷新共用一次广告位请求额度。
+    const frequencyError = AdvFrequencyControlManager.consumeRequestQuotaForAdspotId(placementId)
+    if (frequencyError) {
+      this.loadStrategyFailed(frequencyError)
+      return
+    }
+
     this.currentRequestId = this.adConfig.reqId ?? BYUtil.getReqID()
     this.loadTimestamp = systemDateTime.getTime()
-    const placementId = this.adConfig.placementId
     const cachedStrategy = AdvConfigCacheManager.strategyForAdspot(placementId)
 
     if (cachedStrategy) {
@@ -97,6 +106,24 @@ export abstract class AdvanceAdBase {
       }
     })
 
+  }
+
+  protected adspotDisplayFrequencyError(): AdvanceError | undefined {
+    return AdvFrequencyControlManager.canDisplayAdForAdspotId(this.adConfig.placementId)
+  }
+
+  protected recordAdspotImpression(): void {
+    if (!this.isImpressionCounted) {
+      this.isImpressionCounted = true
+      AdvFrequencyControlManager.recordValidImpressionForAdspotId(this.adConfig.placementId)
+    }
+  }
+
+  protected recordAdspotClick(): void {
+    if (!this.isClickCounted) {
+      this.isClickCounted = true
+      AdvFrequencyControlManager.recordClickForAdspotId(this.adConfig.placementId)
+    }
   }
 
   // 缓存和实时策略共用执行入口。

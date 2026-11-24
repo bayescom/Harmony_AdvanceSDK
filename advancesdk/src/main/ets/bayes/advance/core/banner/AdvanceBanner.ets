@@ -68,7 +68,12 @@ export class AdvanceBanner extends AdvanceAdBase {
   }
 
   getAdComponent(): NodeController | undefined {
-    let adapter = this.winAdapter as AdvanceCommonBannerAdapter
+    const adapter = this.winAdapter as AdvanceCommonBannerAdapter
+    const frequencyError = this.adspotDisplayFrequencyError()
+    if (frequencyError) {
+      this.bridge.banner_didAdShowFailed(adapter, frequencyError)
+      return undefined
+    }
     return adapter.adapter_getAdComponent()
   }
 
@@ -95,6 +100,7 @@ export class AdvanceBanner extends AdvanceAdBase {
       this.checkTarget(supplier, AdvanceAdnLoadAdState.failed, error)
     },
     banner_didAdShow: (adapter: AdvanceCommonBannerAdapter) => {
+      this.recordAdspotImpression()
       let supplier = this.matchSupplier(adapter)
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
@@ -107,6 +113,7 @@ export class AdvanceBanner extends AdvanceAdBase {
       this.destroyAdapters()
     },
     banner_didAdClick: (adapter: AdvanceCommonBannerAdapter) => {
+      this.recordAdspotClick()
       let supplier = this.matchSupplier(adapter)
       this.reportAdnTask(AdvanceAdnReportTKEventType.clicked, supplier)
       this.mListener?.onAdClick()

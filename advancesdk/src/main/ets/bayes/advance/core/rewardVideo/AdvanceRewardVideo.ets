@@ -64,6 +64,11 @@ export class AdvanceRewardVideo extends AdvanceAdBase {
 
   showAd(windowStage?: window.WindowStage) {
     const adapter = this.winAdapter as AdvanceCommonRewardVideoAdapter
+    const frequencyError = this.adspotDisplayFrequencyError()
+    if (frequencyError) {
+      this.bridge.rewardVideo_didAdShowFailed(adapter, frequencyError)
+      return
+    }
     if (adapter) {
       const supplier = this.matchSupplier(adapter)
       // 发起展示即删除缓存，无需等待曝光回调。
@@ -93,6 +98,7 @@ export class AdvanceRewardVideo extends AdvanceAdBase {
       this.checkTarget(supplier, AdvanceAdnLoadAdState.failed, error)
     },
     rewardVideo_didAdShow: (adapter: AdvanceCommonRewardVideoAdapter) => {
+      this.recordAdspotImpression()
       let supplier = this.matchSupplier(adapter)
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
@@ -105,6 +111,7 @@ export class AdvanceRewardVideo extends AdvanceAdBase {
       this.destroyAdapters()
     },
     rewardVideo_didAdClick: (adapter: AdvanceCommonRewardVideoAdapter) => {
+      this.recordAdspotClick()
       let supplier = this.matchSupplier(adapter)
       this.reportAdnTask(AdvanceAdnReportTKEventType.clicked, supplier)
       this.mListener?.onAdClick()
