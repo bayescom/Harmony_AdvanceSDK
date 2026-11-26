@@ -15,7 +15,6 @@ export * from './src/main/ets/bayes/advance/core/adn/AdvanceCommonAdapter'
 export * from './src/main/ets/bayes/advance/core/adn/AdvanceCommonConfigAdapter'
 export { AdvanceConstant } from './src/main/ets/bayes/advance/define/AdvanceConstant'
 export * from './src/main/ets/bayes/advance/define/AdvanceError'
-export * from './src/main/ets/bayes/advance/core/AdvanceUtil'
 export * from './src/main/ets/bayes/advance/config/AdvanceSetting'
 
 export * from './src/main/ets/bayes/basic/BYConstant'

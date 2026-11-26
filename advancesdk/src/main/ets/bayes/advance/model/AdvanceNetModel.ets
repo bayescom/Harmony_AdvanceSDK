@@ -146,7 +146,7 @@ export class AdvanceSupplierModel {
   imptk: string[] = []
   clicktk: string[] = []
   is_head_bidding: number = 0
-  timeout: number = 5000
+  timeout: number = 3000 // 渠道广告加载超时（毫秒）
   priority: number = 0 // 上游sdk优先级，数值越小优先级越高 最高为1
   sdk_price: number = 0
   bid_ratio: number = 0
@@ -188,7 +188,7 @@ export class AdvanceSupplierModel {
     model.imptk = json.imptk ?? model.imptk
     model.clicktk = json.clicktk ?? model.clicktk
     model.is_head_bidding = json.is_head_bidding ?? model.is_head_bidding
-    model.timeout = json.timeout ?? model.timeout
+    model.timeout = json.timeout || model.timeout
     model.priority = json.priority ?? model.priority
     model.sdk_price = json.sdk_price ?? model.sdk_price
     model.bid_ratio = json.bid_ratio ?? model.bid_ratio
@@ -230,7 +230,7 @@ export class AdvanceSettingModel {
     }
 
     model.bidding_type = json.bidding_type ?? model.bidding_type
-    model.parallel_timeout = json.parallel_timeout ?? model.parallel_timeout
+    model.parallel_timeout = json.parallel_timeout || model.parallel_timeout
     model.enable_strategy_cache = json.enable_strategy_cache ?? model.enable_strategy_cache
     model.strategy_cache_duration = json.strategy_cache_duration || model.strategy_cache_duration
     model.parallel_group = json.parallel_group ?? model.parallel_group

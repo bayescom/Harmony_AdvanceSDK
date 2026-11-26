@@ -44,8 +44,9 @@ export class AdvanceBanner extends AdvanceAdBase {
   protected override adnBidWin(adInfo: AdvanceAdInfo): void {
     const adapter = this.winAdapter as AdvanceCommonBannerAdapter
     const supplier = this.matchSupplier(adapter)
-    // Banner 在竞胜后立即渲染，渲染前删除缓存。
+    // 竞胜后即将渲染，先移除缓存，避免后续请求复用当前 Adapter。
     AdvanceAdCacheManager.removeAdCacheModelFromCachedKey(supplier.sdk_id, adapter)
+    this.scheduleAutoLoadIfNeeded(supplier)
     this.mListener?.onAdLoaded(adInfo)
     // 竞胜的广告源渲染广告
     adapter.adapter_render(BYApp.getUIContext())
@@ -56,7 +57,7 @@ export class AdvanceBanner extends AdvanceAdBase {
   }
 
   isAdValid(): boolean {
-    const valid = this.winAdapter?.adapter_isAdValid() ?? false
+    const valid = this.winAdapter?.adapter_isAdValid() ?? true
     if (!valid) {
       this.bridge.banner_didAdShowFailed(this.winAdapter as AdvanceCommonBannerAdapter, new AdvanceError(ADV_ERR_AD_Invalid_Expired, '广告展示前广告已失效过期'))
     }
@@ -74,7 +75,7 @@ export class AdvanceBanner extends AdvanceAdBase {
       this.bridge.banner_didAdShowFailed(adapter, frequencyError)
       return undefined
     }
-    return adapter.adapter_getAdComponent()
+    return adapter?.adapter_getAdComponent()
   }
 
   getAcceptWidth(): number {

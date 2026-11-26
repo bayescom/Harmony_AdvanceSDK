@@ -10,13 +10,12 @@ import {
 import { AdvanceStrategyModel, AdvanceSupplierModel } from '../model/AdvanceNetModel'
 import { AdvanceStrategyRequest } from '../net/AdvanceStrategyRequest'
 import { AdvanceCommonAdapter } from './adn/AdvanceCommonAdapter'
-import { taskpool } from '@kit.ArkTS'
 import AdvanceNetwork from '../net/AdvanceNetwork'
-import { AdvanceUtil } from './AdvanceUtil'
+import { AdvanceAdnUtil, AdvanceUtil } from './AdvanceUtil'
 import {
   AdvanceAdnLoadAdState, AdvanceAdnReportTKEventType,
 } from '../define/AdvanceDefine'
-import { AdvanceAdInfo,
+import { AdvanceAdInfo, AdvanceAdType,
   AdvBidWinLossResult,
   AdvBidWinLossResultType,
   AdvRewardCallbackInfo, AdvRewardVideoModel } from '../model/AdvanceAdInfo'
@@ -26,14 +25,14 @@ import { BYUtil } from '../../basic/BYUtil'
 import { AdvanceAdCacheManager } from '../cache/AdvanceAdCacheManager'
 import { AdvConfigCacheManager } from '../cache/AdvConfigCacheManager'
 import { AdvFrequencyControlManager } from '../utils/AdvFrequencyControlManager'
-import { AdvanceADNUnitData } from '../../../../../../Index'
+import { AdvAutoLoadManager } from './autoLoad/AdvAutoLoadManager'
 
 
 const TAG = `[AdvanceAdBase] `
 
 export abstract class AdvanceAdBase {
   protected adConfig: AdvanceAdLoadConfig
-  protected adSlotType: number = 0
+  protected adSlotType: AdvanceAdType = AdvanceAdType.unknown
   protected winAdapter?: AdvanceCommonAdapter
   private adapterMap: Map<string, AdvanceCommonAdapter> | undefined = new Map()
   private strategyModel = new AdvanceStrategyModel()
@@ -41,6 +40,7 @@ export abstract class AdvanceAdBase {
   private currentRequestId: string = '' // 本次广告请求 ID
   private isImpressionCounted: boolean = false
   private isClickCounted: boolean = false
+  private didScheduleAutoLoad: boolean = false
   private loadTimestamp: number = 0 // 发起请求时间戳
   private timeoutId: number = 0
   // 已根据优先级排序的第一组parallel渠道
@@ -126,6 +126,15 @@ export abstract class AdvanceAdBase {
     }
   }
 
+  /** 每个广告对象只为消费的渠道安排一次自动加载。 */
+  protected scheduleAutoLoadIfNeeded(supplier: AdvanceSupplierModel): void {
+    if (this.didScheduleAutoLoad || !supplier.enable_cache) {
+      return
+    }
+    this.didScheduleAutoLoad = true
+    AdvAutoLoadManager.schedulePreload(this.adConfig, supplier, this.adSlotType)
+  }
+
   // 缓存和实时策略共用执行入口。
   private startStrategyWithModel(strategy: AdvanceStrategyModel): void {
     this.strategyModel = strategy
@@ -182,22 +191,8 @@ export abstract class AdvanceAdBase {
       this.allSuppliers.push(supplier)
       this.reportAdnTask(AdvanceAdnReportTKEventType.loaded, supplier)
 
-      let adnData = new AdvanceADNUnitData()
-      adnData.adnId = supplier.id
-      adnData.placementId = supplier.adspotid
-      adnData.timeout = supplier.timeout
-      adnData.adType = this.adSlotType
-      //宽高属性值设置
-      adnData.vpWidth = this.adConfig.adWidth ?? 0
-      adnData.vpHeight = this.adConfig.adHeight ?? 0
-      //激励相关设置
-      adnData.rewardVideoModel = this.adConfig.rewardVideoModel
-      adnData.serverRewardName = this.strategyModel.server_reward?.name
-      adnData.serverRewardCount = this.strategyModel.server_reward?.count
-      //自定义ADN扩展信息
-      if (supplier.custom_params && supplier.custom_params.length) {
-        adnData.custom_adn_extra = JSON.parse(supplier.custom_params)
-      }
+      const adnData = AdvanceAdnUtil.createAdnUnitData(supplier, this.adConfig, this.adSlotType,
+        this.strategyModel.server_reward)
       // 初始化SDK
       let error = await AdvanceADNManager.loadADN(supplier)
       // 初始化可能晚于渠道超时，已结束的渠道不能再绑定缓存 Adapter 的 Bridge。
@@ -462,38 +457,7 @@ export abstract class AdvanceAdBase {
     if (error) {
       this.collectAdnError(supplier, error)
     }
-    let reportUrls = new Array<string>()
-    switch (eventType) {
-      case AdvanceAdnReportTKEventType.loaded:
-        reportUrls = supplier.loadedtk
-        break
-      case AdvanceAdnReportTKEventType.loadend:
-        reportUrls = supplier.loadendtk
-        break
-      case AdvanceAdnReportTKEventType.succeed:
-        reportUrls = supplier.succeedtk
-        break
-      case AdvanceAdnReportTKEventType.failed:
-        reportUrls = supplier.failedtk
-        break
-      case AdvanceAdnReportTKEventType.exposed:
-        reportUrls = supplier.imptk
-        break
-      case AdvanceAdnReportTKEventType.clicked:
-        reportUrls = supplier.clicktk
-        break
-      case AdvanceAdnReportTKEventType.bidWin: // 后台不下发时，reportUrls 为 undefined
-        reportUrls = supplier.wintk
-        break
-      default:
-        break
-    }
-    if (reportUrls && reportUrls.length) {
-      // taskpool.execute(global_requestAdnEventTasks, reportUrls, eventType, supplier.sdk_price, this.loadTimestamp, supplier.cachedReqId,
-      //   error)
-      this.requestAdnEventTasks(reportUrls, eventType, supplier.sdk_price, this.loadTimestamp, supplier.cachedReqId,
-        error)
-    }
+    AdvanceAdnUtil.reportAdnEvent(eventType, supplier, this.loadTimestamp, error)
   }
 
   // 收集渠道广告加载错误的信息
@@ -503,20 +467,6 @@ export abstract class AdvanceAdBase {
       const key = `${supplier.name}-${supplier.id}-${supplier.sdk_id}`
       this.errorInfo.set(key, error)
     }
-  }
-
-  // 应用每次发送http请求时，底层系统会从线程池中获取一个线程来执行。线程的执行过程由底层系统管理
-  private requestAdnEventTasks(urls: string[], eventType: AdvanceAdnReportTKEventType, price: number,
-    loadTimeStamp: number, cacheReqId?: string, error?: AdvanceError) {
-    urls.forEach(async (url: string) => {
-      let reportUrl = AdvanceUtil.joinUrlParameters(url, eventType, price, loadTimeStamp, cacheReqId, error)
-      let success = await AdvanceNetwork.shared().reportUrl(reportUrl)
-      if (success) {
-        BYLog.debug(`AdvanceTK上报成功：${reportUrl}`)
-      } else {
-        BYLog.debug(`AdvanceTK上报失败：${reportUrl}`)
-      }
-    })
   }
 
   // 验证激励回调

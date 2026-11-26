@@ -24,6 +24,8 @@ const placementId = 'aggregation-slot';
 const frequencyRecords = new Map();
 const strategyRequest = {};
 const configCache = {};
+const reportUrls = [];
+const flush = () => new Promise(setImmediate);
 
 stubs.set(path.join(sdk, 'Index.ets'), publicApi);
 stubs.set(at('basic/BYLog'), { BYLog: logger });
@@ -35,7 +37,7 @@ stubs.set(at('basic/util/BYStrUtil'), {
 });
 stubs.set(at('advance/core/adn/AdvanceADNManager'), { AdvanceADNManager: adn });
 stubs.set(at('advance/net/AdvanceNetwork'), {
-  default: { shared: () => ({ reportUrl: async () => true }) }
+  default: { shared: () => ({ reportUrl: async (url) => { reportUrls.push(url); return true; } }) }
 });
 stubs.set(at('advance/net/AdvanceStrategyRequest'), { AdvanceStrategyRequest: strategyRequest });
 stubs.set(at('advance/cache/AdvConfigCacheManager'), { AdvConfigCacheManager: configCache });
@@ -63,7 +65,7 @@ function load(file) {
   };
   compileFunction(compiled.outputText, ['require', 'module', 'exports', 'setTimeout', 'clearTimeout'],
     { filename: file })(requireEts, module, module.exports,
-    (callback) => { const id = ++sequence; timers.set(id, callback); return id; },
+    (callback, delay) => { const id = ++sequence; timers.set(id, { callback, delay }); return id; },
     (id) => timers.delete(id));
   return module.exports;
 }
@@ -122,7 +124,9 @@ beforeEach(() => {
   cache.cache.clear();
   timers.clear();
   frequencyRecords.clear();
+  reportUrls.length = 0;
   configCache.sdkConfig = () => undefined;
+  configCache.strategyForAdspot = () => undefined;
   adn.loadADN = async () => undefined;
   adn.generateAdnAdapter = async () => { throw new Error('Expected a cache hit'); };
 });
@@ -190,6 +194,32 @@ test('writing a new entry replaces an expired entry without a preceding cache re
   assert.equal(entry.price, 70);
   assert.equal(entry.sourceReqId, 'next');
   assert.equal(entry.expireTime, 120);
+});
+
+test('TK sends all URLs for an event once per supplier instance', () => {
+  const format = formats[0];
+  const { ad, adapter, supplier } = fixture(format);
+  const exposureUrls = ['exposed?target=1', 'exposed?target=2'];
+  const clickUrl = 'clicked?target=1';
+  supplier.imptk = exposureUrls;
+  supplier.clicktk = [clickUrl];
+  const callbacks = [];
+  ad.mListener.onAdShow = () => callbacks.push('exposed');
+  ad.mListener.onAdClick = () => callbacks.push('clicked');
+
+  ad.bridge.splash_didAdShow(adapter);
+  ad.bridge.splash_didAdShow(adapter);
+  ad.bridge.splash_didAdClick(adapter);
+  ad.bridge.splash_didAdClick(adapter);
+
+  assert.deepEqual(reportUrls.map((url) => url.split('&')[0]), [...exposureUrls, clickUrl]);
+  assert.deepEqual(callbacks, ['exposed', 'exposed', 'clicked', 'clicked']);
+
+  const next = fixture(format);
+  assert.equal(next.supplier.sdk_id, supplier.sdk_id);
+  next.supplier.imptk = exposureUrls;
+  next.ad.bridge.splash_didAdShow(next.adapter);
+  assert.deepEqual(reportUrls.slice(3).map((url) => url.split('&')[0]), exposureUrls);
 });
 
 for (const format of formats) {
@@ -291,6 +321,7 @@ for (const format of formats.filter((f) => !f.embedded)) {
 
     assert.equal(failure?.code, String(errors.ADV_ERR_IMPRESSION_DAILY_LIMIT));
     assert.equal(cache.getAdCacheModelFromCachedKey(key).adObject, adapter);
+    assert.equal(timers.size, 0);
   });
 
   test(`${format.prefix}: invalid ads are removed before reporting presentation failure`, () => {
@@ -309,8 +340,10 @@ for (const format of formats.filter((f) => !f.embedded)) {
   });
 }
 
-test('Banner checks display frequency when handing the component to the media', () => {
-  const { ad, adapter } = fixture(formats.find((format) => format.prefix === 'banner'));
+test('Banner delivers the component when ready and within display frequency limits', () => {
+  const format = formats.find((item) => item.prefix === 'banner');
+  assert.equal(new format.Ad({ placementId }).getAdComponent(), undefined);
+  const { ad, adapter } = fixture(format);
   const component = {};
   adapter.adapter_getAdComponent = () => component;
   assert.equal(ad.getAdComponent(), component);
@@ -438,4 +471,209 @@ test('initialization finishing after timeout cannot rebind a cached adapter', as
   assert.equal(adapter.bridge, undefined);
   assert.equal(cache.getAdCacheModelFromCachedKey(key).adObject, adapter);
   assert.equal(ad.allSuppliers[0].loadAdState, AdvanceAdnLoadAdState.timeout);
+});
+
+function runTimers(delay) {
+  for (const [id, timer] of [...timers]) {
+    if (timer.delay === delay && timers.delete(id)) timer.callback();
+  }
+}
+
+function preloadPolicy(overrides = {}) {
+  return AdvanceStrategyModel.fromJson({
+    code: 200,
+    suppliers: [
+      { sdk_id: 'other-source', priority: 1, enable_cache: 1 },
+      { id: '3', sdk_id: 'source', adspotid: 'channel-slot', priority: 2, enable_cache: 1, cache_timeout: 75,
+        is_head_bidding: 1, timeout: 600, custom_params: '{"channelFlag":2}',
+        loadedtk: ['loaded?time=__TIME__'], loadendtk: ['loadend?time=__TIME__'],
+        succeedtk: ['succeed?time=__TIME__'], failedtk: ['failed?time=__TIME__'],
+        imptk: ['exposed?time=__TIME__'], ...overrides }
+    ],
+    setting: { parallel_timeout: 250, head_bidding_group: [2] },
+    server_reward: { name: 'credits', count: 3 }
+  });
+}
+
+function mockPreload(format) {
+  const requests = [];
+  const created = [];
+  const initialized = [];
+  const writes = [];
+  strategyRequest.requestAdStrategy = (config, callback) => requests.push({ config, callback });
+  configCache.cacheStrategy = (id, strategy) => writes.push({ id, strategy });
+  adn.loadADN = async (supplier) => { initialized.push(supplier); };
+  const CommonAdapter = common[format.Ad.name.replace('Advance', 'AdvanceCommon') + 'Adapter'];
+  adn.generateAdnAdapter = async (unitData) => {
+    const adapter = new class extends CommonAdapter {
+      loads = 0;
+      renders = 0;
+      shows = 0;
+      adapter_loadAd() { this.loads++; }
+      adapter_render() { this.renders++; }
+      adapter_showAd() { this.shows++; }
+      adapter_getAdComponent() { return this; }
+    }(unitData);
+    created.push(adapter);
+    return adapter;
+  };
+  return { requests, created, initialized, writes };
+}
+
+for (const format of formats) {
+  test(`${format.prefix}: consuming an ad preloads the same source for the next request`, async () => {
+    const { requests, created, initialized } = mockPreload(format);
+    const config = { placementId, adWidth: 320, adHeight: 180, rewardVideoModel: { userId: 'user' } };
+    const ad = new format.Ad(config);
+    const loaded = [];
+    ad.setAdListener({ onAdLoaded: (info) => loaded.push(info) });
+    ad.loadAd();
+    requests[0].callback(undefined, preloadPolicy());
+    await flush();
+    const first = created[0];
+    first.bridge[`${format.prefix}_didAdLoaded`](first, 50);
+    assert.equal(loaded.length, 1);
+
+    if (!format.embedded) {
+      runTimers(0);
+      assert.equal(requests.length, 1, 'the display entry point has not been called');
+      ad.showAd({});
+      ad.showAd({});
+    }
+    assert.equal(cache.getAdCacheModelFromCachedKey('source'), undefined);
+    assert.equal(requests.length, 1, 'preload starts after foreground callbacks');
+    assert.equal(timers.size, 1, 'each ad object schedules only one preload');
+    runTimers(0);
+    assert.equal(requests.length, 2);
+    const preloadRequest = requests[1];
+    assert.equal(preloadRequest.config.placementId, placementId);
+    assert.notEqual(preloadRequest.config.reqId, config.reqId);
+
+    const strategy = preloadPolicy({ adspotid: 'updated-channel-slot' });
+    strategy.setting.head_bidding_group = [1];
+    preloadRequest.callback(undefined, strategy);
+    await flush();
+    assert.equal(initialized.length, 2);
+    assert.equal(initialized[1], strategy.suppliers[1]);
+    const next = created[1];
+    assert.equal(next.unitData.placementId, 'updated-channel-slot');
+    assert.equal(next.unitData.vpWidth, 320);
+    assert.equal(next.unitData.vpHeight, 180);
+    assert.deepEqual(next.unitData.custom_adn_extra, { channelFlag: 2 });
+    assert.equal(next.unitData.timeout, 600);
+    assert.equal(next.unitData.rewardVideoModel, config.rewardVideoModel);
+    assert.equal(next.unitData.serverRewardName, 'credits');
+    assert.equal(next.unitData.serverRewardCount, 3);
+    assert.equal(next.loads, 1);
+    const trackedEvents = reportUrls.length;
+    next.bridge[`${format.prefix}_didAdShow`](next);
+    assert.equal(reportUrls.length, trackedEvents);
+    next.bridge[`${format.prefix}_didAdLoaded`](next, 73);
+
+    const entry = cache.getAdCacheModelFromCachedKey('source');
+    assert.equal(entry.adObject, next);
+    assert.equal(entry.sourceReqId, preloadRequest.config.reqId);
+    assert.equal(entry.price, 73);
+    assert.equal(entry.expireTime, 75);
+    assert.equal(next.renders, 0);
+    assert.equal(next.shows, 0);
+    assert.equal(next.bridge, undefined);
+    assert.equal(loaded.length, 1);
+    assert.match(reportUrls.at(-1), /^succeed\?.*&bidResult=73$/);
+    assert.equal(timers.size, 0);
+
+    const consumer = new format.Ad({ placementId });
+    consumer.setAdListener({ onAdLoaded: (info) => loaded.push(info) });
+    consumer.loadAd();
+    requests[2].callback(undefined, preloadPolicy());
+    await flush();
+    assert.equal(consumer.winAdapter, next);
+    assert.equal(consumer.allSuppliers[0].cachedReqId, entry.sourceReqId);
+    assert.equal(loaded[1].fromCache, true);
+    assert.equal(next.loads, 1);
+    assert.equal(created.length, 2);
+    const cacheHitTK = new URLSearchParams(reportUrls.at(-1).split('?')[1]);
+    assert.equal(cacheHitTK.get('is_cached'), '1');
+    assert.equal(cacheHitTK.get('cached_reqid'), entry.sourceReqId);
+  });
+}
+
+test('preload skips a filled cache and respects the adspot daily request limit', () => {
+  const format = formats[0];
+  const { requests } = mockPreload(format);
+  setAdspotLimits({ req_limit: 1 });
+  const uncached = fixture(format);
+  uncached.supplier.enable_cache = 0;
+  uncached.ad.showAd({});
+  assert.equal(timers.size, 0);
+
+  const { ad, adapter, key } = fixture(format);
+  ad.showAd({});
+  cache.cacheAdIfAbsent(adapter, 50, 60, 'foreground', key);
+  runTimers(0);
+  assert.equal(requests.length, 0);
+  assert.equal(JSON.parse([...frequencyRecords.values()][0]).requestCount, 0);
+
+  cache.removeAdCacheModelFromCachedKey(key, adapter);
+  assert.equal(frequency.consumeRequestQuotaForAdspotId(placementId), undefined);
+  fixture(format).ad.showAd({});
+  runTimers(0);
+  assert.equal(requests.length, 0);
+});
+
+test('one active preload per slot and source, with retry on the next ad after strategy failure', () => {
+  const format = formats[0];
+  const { requests } = mockPreload(format);
+  fixture(format).ad.showAd({});
+  fixture(format).ad.showAd({});
+  runTimers(0);
+  assert.equal(requests.length, 1);
+  assert.equal(JSON.parse([...frequencyRecords.values()][0]).requestCount, 1);
+  requests[0].callback(new errors.AdvanceError(errors.ADV_ERR_NET_FAILED, 'strategy failed'));
+
+  fixture(format).ad.showAd({});
+  runTimers(0);
+  assert.equal(requests.length, 2);
+  requests[1].callback(new errors.AdvanceError(errors.ADV_ERR_NET_FAILED, 'strategy failed'));
+});
+
+for (const enableCache of [1, 0]) {
+  test(`cached policy decides preload eligibility (enable_cache=${enableCache}); refresh only updates policy cache`,
+    async () => {
+      const format = formats[0];
+      const { requests, created, writes } = mockPreload(format);
+      configCache.strategyForAdspot = () => preloadPolicy({ enable_cache: enableCache });
+      fixture(format).ad.showAd({});
+      runTimers(0);
+      await flush();
+      assert.equal(created.length, enableCache);
+      assert.equal(requests.length, 1);
+      const refreshed = preloadPolicy();
+      refreshed.setting.enable_strategy_cache = 1;
+      requests[0].callback(undefined, refreshed);
+      await flush();
+      assert.deepEqual(writes, [{ id: placementId, strategy: refreshed }]);
+      assert.equal(created.length, enableCache);
+      if (enableCache) created[0].bridge.splash_didAdLoaded(created[0], 50);
+    });
+}
+
+test('a timed-out preload releases its bridge and later callbacks cannot fill the cache', async () => {
+  const format = formats[0];
+  const { requests, created } = mockPreload(format);
+  fixture(format).ad.showAd({});
+  runTimers(0);
+  requests[0].callback(undefined, preloadPolicy());
+  await flush();
+  const adapter = created[0];
+  const bridge = adapter.bridge;
+  runTimers(250);
+  assert.equal(adapter.bridge, undefined);
+  bridge.splash_didAdLoaded(adapter, 50);
+  assert.equal(cache.getAdCacheModelFromCachedKey('source'), undefined);
+  assert.match(reportUrls.at(-1), /t_msg=err_9903$/);
+  fixture(format).ad.showAd({});
+  runTimers(0);
+  assert.equal(requests.length, 2);
+  requests[1].callback(new errors.AdvanceError(errors.ADV_ERR_NET_FAILED, 'strategy failed'));
 });

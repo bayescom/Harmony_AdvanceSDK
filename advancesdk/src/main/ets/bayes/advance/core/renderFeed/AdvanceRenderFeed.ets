@@ -45,6 +45,7 @@ export class AdvanceRenderFeed extends AdvanceAdBase {
     const supplier = this.matchSupplier(adapter)
     // 开始渲染前删除缓存，无需等待渲染成功回调。
     AdvanceAdCacheManager.removeAdCacheModelFromCachedKey(supplier.sdk_id, adapter)
+    this.scheduleAutoLoadIfNeeded(supplier)
     this.mListener?.onAdLoaded(adInfo)
     // 竞胜的广告源渲染广告
     adapter.adapter_render(BYApp.getUIContext())

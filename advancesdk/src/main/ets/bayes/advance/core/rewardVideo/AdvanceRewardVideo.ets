@@ -51,7 +51,7 @@ export class AdvanceRewardVideo extends AdvanceAdBase {
   }
 
   isAdValid(): boolean {
-    const valid = this.winAdapter?.adapter_isAdValid() ?? false
+    const valid = this.winAdapter?.adapter_isAdValid() ?? true
     if (!valid) {
       this.bridge.rewardVideo_didAdShowFailed(this.winAdapter as AdvanceCommonRewardVideoAdapter, new AdvanceError(ADV_ERR_AD_Invalid_Expired, '广告展示前广告已失效过期'))
     }
@@ -69,11 +69,10 @@ export class AdvanceRewardVideo extends AdvanceAdBase {
       this.bridge.rewardVideo_didAdShowFailed(adapter, frequencyError)
       return
     }
-    if (adapter) {
-      const supplier = this.matchSupplier(adapter)
-      // 发起展示即删除缓存，无需等待曝光回调。
-      AdvanceAdCacheManager.removeAdCacheModelFromCachedKey(supplier.sdk_id, adapter)
-    }
+    const supplier = this.matchSupplier(adapter)
+    // 发起展示即删除缓存，无需等待曝光回调。
+    AdvanceAdCacheManager.removeAdCacheModelFromCachedKey(supplier.sdk_id, adapter)
+    this.scheduleAutoLoadIfNeeded(supplier)
     if (!this.isAdValid()) {
       return;
     }
