@@ -64,12 +64,12 @@ export class AdvanceInterstitial extends AdvanceAdBase {
 
   showAd(windowStage?: window.WindowStage) {
     const adapter = this.winAdapter as AdvanceCommonInterstitialAdapter
-    const frequencyError = this.adspotDisplayFrequencyError()
+    const supplier = this.matchSupplier(adapter)
+    const frequencyError = this.displayFrequencyError(supplier)
     if (frequencyError) {
       this.bridge.interstitial_didAdShowFailed(adapter, frequencyError)
       return
     }
-    const supplier = this.matchSupplier(adapter)
     // 发起展示即删除缓存，无需等待曝光回调。
     AdvanceAdCacheManager.removeAdCacheModelFromCachedKey(supplier.sdk_id, adapter)
     this.scheduleAutoLoadIfNeeded(supplier)
@@ -89,6 +89,9 @@ export class AdvanceInterstitial extends AdvanceAdBase {
         AdvanceAdCacheManager.cacheAdIfAbsent(adapter, price, supplier.cache_timeout,
           this.adConfig.reqId ?? '', supplier.sdk_id)
       }
+      if (!this.checkAdnLoadFrequency(supplier)) {
+        return
+      }
       this.setECPMIfNeeded(supplier, price)
       this.checkTarget(supplier, AdvanceAdnLoadAdState.success)
     },
@@ -97,8 +100,8 @@ export class AdvanceInterstitial extends AdvanceAdBase {
       this.checkTarget(supplier, AdvanceAdnLoadAdState.failed, error)
     },
     interstitial_didAdShow: (adapter: AdvanceCommonInterstitialAdapter) => {
-      this.recordAdspotImpression()
-      let supplier = this.matchSupplier(adapter)
+      const supplier = this.matchSupplier(adapter)
+      this.recordAdImpression(supplier)
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
     },
@@ -110,8 +113,8 @@ export class AdvanceInterstitial extends AdvanceAdBase {
       this.destroyAdapters()
     },
     interstitial_didAdClick: (adapter: AdvanceCommonInterstitialAdapter) => {
-      this.recordAdspotClick()
-      let supplier = this.matchSupplier(adapter)
+      const supplier = this.matchSupplier(adapter)
+      this.recordAdClick(supplier)
       this.reportAdnTask(AdvanceAdnReportTKEventType.clicked, supplier)
       this.mListener?.onAdClick()
     },

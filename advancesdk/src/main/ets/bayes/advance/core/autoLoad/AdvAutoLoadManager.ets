@@ -140,8 +140,15 @@ class AdvAutoLoadTask {
       }
       AdvanceAdnUtil.reportAdnEvent(AdvanceAdnReportTKEventType.loadend, supplier, this.loadTimestamp)
 
-      // 策略请求或渠道初始化期间，普通请求可能已经补充缓存。
-      if (AdvanceAdCacheManager.getAdCacheModelFromCachedKey(this.sdkId)) {
+      // 策略请求或渠道初始化期间已补充缓存时，直接结束本次渠道预加载。
+      const cacheModel = AdvanceAdCacheManager.getAdCacheModelFromCachedKey(this.sdkId)
+      const frequencyError = AdvFrequencyControlManager.consumePreloadRequestCountForSupplier(supplier,
+        cacheModel !== undefined)
+      if (frequencyError) {
+        this.fail(supplier, frequencyError)
+        return
+      }
+      if (cacheModel) {
         this.finish()
         return
       }

@@ -71,6 +71,9 @@ export class AdvanceNativeExpress extends AdvanceAdBase {
         AdvanceAdCacheManager.cacheAdIfAbsent(adapter, price, supplier.cache_timeout,
           this.adConfig.reqId ?? '', supplier.sdk_id)
       }
+      if (!this.checkAdnLoadFrequency(supplier)) {
+        return
+      }
       this.setECPMIfNeeded(supplier, price)
       this.checkTarget(supplier, AdvanceAdnLoadAdState.success)
     },
@@ -79,7 +82,7 @@ export class AdvanceNativeExpress extends AdvanceAdBase {
       this.checkTarget(supplier, AdvanceAdnLoadAdState.failed, error)
     },
     nativeExpress_didAdRenderSuccess: (adapter: AdvanceCommonNativeExpressAdapter) => {
-      const frequencyError = this.adspotDisplayFrequencyError()
+      const frequencyError = this.displayFrequencyError(this.matchSupplier(adapter))
       if (frequencyError) {
         this.bridge.nativeExpress_didAdRenderFail(adapter, frequencyError)
         return
@@ -94,14 +97,14 @@ export class AdvanceNativeExpress extends AdvanceAdBase {
       this.destroyAdapters()
     },
     nativeExpress_didAdShow: (adapter: AdvanceCommonNativeExpressAdapter) => {
-      this.recordAdspotImpression()
-      let supplier = this.matchSupplier(adapter)
+      const supplier = this.matchSupplier(adapter)
+      this.recordAdImpression(supplier)
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
     },
     nativeExpress_didAdClick: (adapter: AdvanceCommonNativeExpressAdapter) => {
-      this.recordAdspotClick()
-      let supplier = this.matchSupplier(adapter)
+      const supplier = this.matchSupplier(adapter)
+      this.recordAdClick(supplier)
       this.reportAdnTask(AdvanceAdnReportTKEventType.clicked, supplier)
       this.mListener?.onAdClick()
     },

@@ -66,6 +66,9 @@ export class AdvanceRenderFeed extends AdvanceAdBase {
         AdvanceAdCacheManager.cacheAdIfAbsent(adapter, price, supplier.cache_timeout,
           this.adConfig.reqId ?? '', supplier.sdk_id)
       }
+      if (!this.checkAdnLoadFrequency(supplier)) {
+        return
+      }
       this.setECPMIfNeeded(supplier, price)
       this.checkTarget(supplier, AdvanceAdnLoadAdState.success)
     },
@@ -74,7 +77,7 @@ export class AdvanceRenderFeed extends AdvanceAdBase {
       this.checkTarget(supplier, AdvanceAdnLoadAdState.failed, error)
     },
     renderFeed_didAdRenderSuccess: (adapter: AdvanceCommonRenderFeedAdapter, wrapper: AdvanceRenderFeedAdWrapper) => {
-      const frequencyError = this.adspotDisplayFrequencyError()
+      const frequencyError = this.displayFrequencyError(this.matchSupplier(adapter))
       if (frequencyError) {
         this.bridge.renderFeed_didAdRenderFail(adapter, frequencyError)
         return
@@ -89,14 +92,14 @@ export class AdvanceRenderFeed extends AdvanceAdBase {
       this.destroyAdapters()
     },
     renderFeed_didAdShow: (adapter: AdvanceCommonRenderFeedAdapter) => {
-      this.recordAdspotImpression()
-      let supplier = this.matchSupplier(adapter)
+      const supplier = this.matchSupplier(adapter)
+      this.recordAdImpression(supplier)
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
     },
     renderFeed_didAdClick: (adapter: AdvanceCommonRenderFeedAdapter) => {
-      this.recordAdspotClick()
-      let supplier = this.matchSupplier(adapter)
+      const supplier = this.matchSupplier(adapter)
+      this.recordAdClick(supplier)
       this.reportAdnTask(AdvanceAdnReportTKEventType.clicked, supplier)
       this.mListener?.onAdClick()
     },

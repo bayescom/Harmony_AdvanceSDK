@@ -108,21 +108,34 @@ export abstract class AdvanceAdBase {
 
   }
 
-  protected adspotDisplayFrequencyError(): AdvanceError | undefined {
-    return AdvFrequencyControlManager.canDisplayAdForAdspotId(this.adConfig.placementId)
+  /** 加载完成后复核渠道展示额度，受限渠道沿用原有加载失败路径。 */
+  protected checkAdnLoadFrequency(supplier: AdvanceSupplierModel): boolean {
+    const frequencyError = AdvFrequencyControlManager.canDisplayAdForSupplier(supplier)
+    if (frequencyError && supplier.loadAdState === AdvanceAdnLoadAdState.ready) {
+      this.checkTarget(supplier, AdvanceAdnLoadAdState.failed, frequencyError)
+    }
+    return frequencyError === undefined
   }
 
-  protected recordAdspotImpression(): void {
+  /** 展示前依次校验广告位和渠道的曝光、点击上限。 */
+  protected displayFrequencyError(supplier: AdvanceSupplierModel): AdvanceError | undefined {
+    return AdvFrequencyControlManager.canDisplayAdForAdspotId(this.adConfig.placementId) ??
+      AdvFrequencyControlManager.canDisplayAdForSupplier(supplier)
+  }
+
+  protected recordAdImpression(supplier: AdvanceSupplierModel): void {
     if (!this.isImpressionCounted) {
       this.isImpressionCounted = true
       AdvFrequencyControlManager.recordValidImpressionForAdspotId(this.adConfig.placementId)
+      AdvFrequencyControlManager.recordValidImpressionForSupplier(supplier)
     }
   }
 
-  protected recordAdspotClick(): void {
+  protected recordAdClick(supplier: AdvanceSupplierModel): void {
     if (!this.isClickCounted) {
       this.isClickCounted = true
       AdvFrequencyControlManager.recordClickForAdspotId(this.adConfig.placementId)
+      AdvFrequencyControlManager.recordClickForSupplier(supplier)
     }
   }
 
@@ -211,6 +224,11 @@ export abstract class AdvanceAdBase {
       // 尝试获取Adapter缓存
       const cacheModel = supplier.enable_cache
         ? AdvanceAdCacheManager.getAdCacheModelFromCachedKey(supplier.sdk_id) : undefined
+      const frequencyError = AdvFrequencyControlManager.consumeRequestQuotaForSupplier(supplier, cacheModel !== undefined)
+      if (frequencyError) {
+        this.checkTarget(supplier, AdvanceAdnLoadAdState.failed, frequencyError)
+        return
+      }
       if (supplier.enable_cache && cacheModel) {
         // 此次加载允许缓存 且 内存中存在Adapter缓存时
         supplier.cachedReqId = cacheModel.sourceReqId; //用于tk上报

@@ -135,6 +135,12 @@ function setAdspotLimits(limits) {
   configCache.sdkConfig = () => ({ adspot_configs: { [placementId]: limits } });
 }
 
+function supplierFrequencyRecord(sdkId = 'source') {
+  const key = [...frequencyRecords.keys()].find((entry) =>
+    entry.startsWith('AdvSupplierFrequencyControlRecordKey:') && entry.endsWith(`:${sdkId}`));
+  return key === undefined ? undefined : JSON.parse(frequencyRecords.get(key));
+}
+
 test('writing another adapter preserves the first valid entry and its metadata', () => {
   const first = new FakeAdapter();
   cache.cacheAdIfAbsent(first, 50, 60, 'original', 'key');
@@ -223,7 +229,7 @@ test('TK sends all URLs for an event once per supplier instance', () => {
 });
 
 for (const format of formats) {
-  test(`${format.prefix}: exposure and click each count once per ad object`, () => {
+  test(`${format.prefix}: adspot and supplier each count exposure and click once per ad object`, () => {
     const { ad, adapter } = fixture(format);
     const { exposed, clicked } = AdvanceAdnReportTKEventType;
     const reported = [];
@@ -240,17 +246,20 @@ for (const format of formats) {
 
     assert.deepEqual(reported, [exposed, exposed, clicked, clicked]);
     assert.deepEqual(delivered, reported);
-    assert.equal(frequencyRecords.size, 1);
-    const key = [...frequencyRecords.keys()][0];
-    assert.match(key, /^AdvFrequencyControlRecordKey:/);
+    assert.equal(frequencyRecords.size, 2);
+    const key = [...frequencyRecords.keys()].find((entry) => entry.startsWith('AdvFrequencyControlRecordKey:'));
     assert.equal(JSON.parse(frequencyRecords.get(key)).impressionCount, 1);
     assert.equal(JSON.parse(frequencyRecords.get(key)).clickCount, 1);
+    assert.equal(supplierFrequencyRecord().impressionCount, 1);
+    assert.equal(supplierFrequencyRecord().clickCount, 1);
 
     const next = fixture(format);
     next.ad.bridge[show](next.adapter);
     next.ad.bridge[click](next.adapter);
     assert.equal(JSON.parse(frequencyRecords.get(key)).impressionCount, 2);
     assert.equal(JSON.parse(frequencyRecords.get(key)).clickCount, 2);
+    assert.equal(supplierFrequencyRecord().impressionCount, 2);
+    assert.equal(supplierFrequencyRecord().clickCount, 2);
   });
 
   test(`${format.prefix}: successful non-winning ads remain cached`, () => {
@@ -260,6 +269,23 @@ for (const format of formats) {
     ad.parallelSuppliers = [higher, supplier];
     ad.bridge[`${format.prefix}_didAdLoaded`](adapter, 50);
     assert.equal(cache.getAdCacheModelFromCachedKey(key).adObject, adapter);
+  });
+
+  test(`${format.prefix}: supplier exposure becoming limited during loading excludes the ad from bidding`, () => {
+    const { ad, adapter, supplier, key } = fixture(format);
+    const other = new AdvanceSupplierModel();
+    ad.parallelSuppliers = [supplier, other];
+    supplier.request_limit.device_daily_imp_limit = 1;
+    supplier.failedtk = ['failed?time=__TIME__'];
+    frequency.recordValidImpressionForSupplier(supplier);
+
+    ad.bridge[`${format.prefix}_didAdLoaded`](adapter, 50);
+    ad.bridge[`${format.prefix}_didAdLoaded`](adapter, 50);
+
+    assert.equal(supplier.loadAdState, AdvanceAdnLoadAdState.failed);
+    assert.deepEqual(ad.parallelSuppliers, [other]);
+    assert.equal(cache.getAdCacheModelFromCachedKey(key).adObject, adapter);
+    assert.deepEqual(reportUrls, ['failed?time=1000000&t_msg=err_9507']);
   });
 
   test(`${format.prefix}: cache deletion precedes channel and media callbacks; later callbacks preserve new cache`, () => {
@@ -308,9 +334,11 @@ for (const format of formats) {
 
 for (const format of formats.filter((f) => !f.embedded)) {
   test(`${format.prefix}: display limit is checked before cache removal and validity`, () => {
-    const { ad, adapter, key } = fixture(format);
+    const { ad, adapter, supplier, key } = fixture(format);
     setAdspotLimits({ imp_limit: 1 });
     frequency.recordValidImpressionForAdspotId(placementId);
+    supplier.request_limit.device_daily_click_limit = 1;
+    frequency.recordClickForSupplier(supplier);
     cache.cacheAdIfAbsent(adapter, 50, 60, 'original', key);
     adapter.adapter_isAdValid = () => assert.fail('Frequency rejection must precede validity');
     adapter.onShow = () => assert.fail('Frequency-limited ad must not be presented');
@@ -320,6 +348,9 @@ for (const format of formats.filter((f) => !f.embedded)) {
     ad.showAd({});
 
     assert.equal(failure?.code, String(errors.ADV_ERR_IMPRESSION_DAILY_LIMIT));
+    setAdspotLimits({});
+    ad.showAd({});
+    assert.equal(failure?.code, String(errors.ADV_ERR_SUPPLIER_CLICK_DAILY_LIMIT));
     assert.equal(cache.getAdCacheModelFromCachedKey(key).adObject, adapter);
     assert.equal(timers.size, 0);
   });
@@ -343,22 +374,27 @@ for (const format of formats.filter((f) => !f.embedded)) {
 test('Banner delivers the component when ready and within display frequency limits', () => {
   const format = formats.find((item) => item.prefix === 'banner');
   assert.equal(new format.Ad({ placementId }).getAdComponent(), undefined);
-  const { ad, adapter } = fixture(format);
+  const { ad, adapter, supplier } = fixture(format);
   const component = {};
   adapter.adapter_getAdComponent = () => component;
   assert.equal(ad.getAdComponent(), component);
 
   setAdspotLimits({ click_limit: 1 });
   frequency.recordClickForAdspotId(placementId);
+  supplier.request_limit.device_daily_click_limit = 1;
+  frequency.recordClickForSupplier(supplier);
   adapter.adapter_getAdComponent = () => assert.fail('Limited Banner must withhold the component');
   let failure;
   ad.mListener.onAdShowFailed = (error) => { failure = error; };
   assert.equal(ad.getAdComponent(), undefined);
   assert.equal(failure?.code, String(errors.ADV_ERR_CLICK_DAILY_LIMIT));
+  setAdspotLimits({});
+  assert.equal(ad.getAdComponent(), undefined);
+  assert.equal(failure?.code, String(errors.ADV_ERR_SUPPLIER_CLICK_DAILY_LIMIT));
 });
 
 test('template feed routes a frequency rejection through the render failure callback', () => {
-  const { ad, adapter } = fixture(formats.find((format) => format.prefix === 'nativeExpress'));
+  const { ad, adapter, supplier } = fixture(formats.find((format) => format.prefix === 'nativeExpress'));
   setAdspotLimits({ imp_limit: 1 });
   frequency.recordValidImpressionForAdspotId(placementId);
   ad.mListener.onRenderSuccess = () => assert.fail('Limited template feed must not report render success');
@@ -366,10 +402,15 @@ test('template feed routes a frequency rejection through the render failure call
   ad.mListener.onRenderFail = (error) => { failure = error; };
   ad.bridge.nativeExpress_didAdRenderSuccess(adapter);
   assert.equal(failure?.code, String(errors.ADV_ERR_IMPRESSION_DAILY_LIMIT));
+  setAdspotLimits({});
+  supplier.request_limit.device_daily_imp_limit = 1;
+  frequency.recordValidImpressionForSupplier(supplier);
+  ad.bridge.nativeExpress_didAdRenderSuccess(adapter);
+  assert.equal(failure?.code, String(errors.ADV_ERR_SUPPLIER_IMPRESSION_DAILY_LIMIT));
 });
 
 test('self-rendered feed checks display frequency before delivering its wrapper', () => {
-  const { ad, adapter } = fixture(formats.find((format) => format.prefix === 'renderFeed'));
+  const { ad, adapter, supplier } = fixture(formats.find((format) => format.prefix === 'renderFeed'));
   const delivered = [];
   const failures = [];
   ad.mListener.onRenderSuccess = (wrapper) => delivered.push(wrapper);
@@ -387,6 +428,13 @@ test('self-rendered feed checks display frequency before delivering its wrapper'
   assert.equal(delivered.length, 1);
   assert.equal(failures.length, 1);
   assert.equal(failures[0].code, String(errors.ADV_ERR_CLICK_DAILY_LIMIT));
+  setAdspotLimits({});
+  supplier.request_limit.device_daily_click_limit = 1;
+  frequency.recordClickForSupplier(supplier);
+  ad.bridge.renderFeed_didAdRenderSuccess(adapter, {});
+  assert.equal(delivered.length, 1);
+  assert.equal(failures.length, 2);
+  assert.equal(failures[1].code, String(errors.ADV_ERR_SUPPLIER_CLICK_DAILY_LIMIT));
 });
 
 test('one adspot request covers cached strategy and refresh, and exhaustion blocks both paths', () => {
@@ -448,6 +496,10 @@ function prepareCacheHit() {
 
 test('cache-hit loading preserves the original request, price and expiry without another ADN request', async () => {
   const { ad, adapter, supplier, key } = prepareCacheHit();
+  supplier.request_limit.device_daily_req_limit = 1;
+  supplier.request_limit.device_request_interval = 60000;
+  const firstRequestTime = now;
+  assert.equal(frequency.consumeRequestQuotaForSupplier(supplier, false), undefined);
   now += 10000;
   ad.loadSuppliersConcurrently();
   await Promise.resolve();
@@ -456,7 +508,25 @@ test('cache-hit loading preserves the original request, price and expiry without
   assert.equal(adapter.price, 50);
   assert.equal(supplier.cachedReqId, 'original');
   assert.equal(cache.getAdCacheModelFromCachedKey(key).cachedTimestamp, 1000000);
+  assert.equal(supplierFrequencyRecord().requestCount, 1);
+  assert.equal(supplierFrequencyRecord().lastRequestTimestamp, firstRequestTime);
   assert.equal(timers.size, 0);
+});
+
+test('a supplier exposure limit rejects a cache hit before rebinding its adapter', async () => {
+  const { ad, adapter, supplier, key } = prepareCacheHit();
+  supplier.request_limit.device_daily_imp_limit = 1;
+  supplier.failedtk = ['failed?time=__TIME__'];
+  frequency.recordValidImpressionForSupplier(supplier);
+  ad.loadSuppliersConcurrently();
+  await flush();
+
+  assert.equal(ad.winAdapter, undefined);
+  assert.equal(adapter.bridge, undefined);
+  assert.equal(adapter.isFromCache, false);
+  assert.equal(cache.getAdCacheModelFromCachedKey(key).adObject, adapter);
+  assert.equal(supplierFrequencyRecord().requestCount, 0);
+  assert.match(reportUrls.at(-1), /t_msg=err_9507$/);
 });
 
 test('initialization finishing after timeout cannot rebind a cached adapter', async () => {
@@ -471,6 +541,7 @@ test('initialization finishing after timeout cannot rebind a cached adapter', as
   assert.equal(adapter.bridge, undefined);
   assert.equal(cache.getAdCacheModelFromCachedKey(key).adObject, adapter);
   assert.equal(ad.allSuppliers[0].loadAdState, AdvanceAdnLoadAdState.timeout);
+  assert.equal(supplierFrequencyRecord(), undefined);
 });
 
 function runTimers(delay) {
@@ -519,6 +590,33 @@ function mockPreload(format) {
   };
   return { requests, created, initialized, writes };
 }
+
+test('a supplier request-limit failure falls through to the next waterfall group', async () => {
+  const format = formats[0];
+  const { requests, created, initialized } = mockPreload(format);
+  const strategy = preloadPolicy({ is_head_bidding: 0, request_limit: { device_daily_req_limit: 1 } });
+  strategy.setting.head_bidding_group = [];
+  strategy.setting.parallel_group = [[2], [1]];
+  const [fallback, limited] = strategy.suppliers;
+  fallback.adspotid = 'fallback-channel-slot';
+  assert.equal(frequency.consumeRequestQuotaForSupplier(limited, false), undefined);
+
+  const ad = new format.Ad({ placementId });
+  ad.loadAd();
+  requests[0].callback(undefined, strategy);
+  await flush();
+
+  assert.deepEqual(initialized, [limited, fallback]);
+  assert.equal(limited.loadAdState, AdvanceAdnLoadAdState.failed);
+  assert.ok(reportUrls.some((url) => url.endsWith('t_msg=err_9505')));
+  assert.equal(created.length, 1);
+  assert.equal(created[0].unitData.placementId, fallback.adspotid);
+  assert.equal(created[0].loads, 1);
+  assert.equal(supplierFrequencyRecord(limited.sdk_id).requestCount, 1);
+  assert.equal(supplierFrequencyRecord(fallback.sdk_id).requestCount, 1);
+  created[0].bridge.splash_didAdLoaded(created[0], 50);
+  assert.equal(ad.winAdapter, created[0]);
+});
 
 for (const format of formats) {
   test(`${format.prefix}: consuming an ad preloads the same source for the next request`, async () => {
@@ -619,6 +717,58 @@ test('preload skips a filled cache and respects the adspot daily request limit',
   fixture(format).ad.showAd({});
   runTimers(0);
   assert.equal(requests.length, 0);
+});
+
+test('preload uses the supplier daily request quota and preserves the last regular request time', async () => {
+  const format = formats[0];
+  const { requests, created } = mockPreload(format);
+  const limits = {
+    device_daily_req_limit: 2, device_daily_imp_limit: 1, device_daily_click_limit: 1,
+    device_request_interval: 1000
+  };
+  const strategy = preloadPolicy({ request_limit: limits });
+  const supplier = strategy.suppliers[1];
+  const firstRequestTime = now;
+  assert.equal(frequency.consumeRequestQuotaForSupplier(supplier, false), undefined);
+  frequency.recordValidImpressionForSupplier(supplier);
+  frequency.recordClickForSupplier(supplier);
+  now += 100;
+
+  fixture(format).ad.showAd({});
+  runTimers(0);
+  requests[0].callback(undefined, strategy);
+  await flush();
+  assert.equal(created.length, 1);
+  assert.equal(created[0].loads, 1);
+  assert.equal(supplierFrequencyRecord().requestCount, 2);
+  assert.equal(supplierFrequencyRecord().lastRequestTimestamp, firstRequestTime);
+  created[0].bridge.splash_didAdLoadFailed(created[0], new errors.AdvanceError(1, 'load failed'));
+
+  fixture(format).ad.showAd({});
+  runTimers(0);
+  requests[1].callback(undefined, preloadPolicy({ request_limit: limits }));
+  await flush();
+  assert.equal(created.length, 1);
+  assert.equal(supplierFrequencyRecord().requestCount, 2);
+  assert.match(reportUrls.at(-1), /t_msg=err_9505$/);
+  assert.equal(timers.size, 0);
+});
+
+test('preload skips supplier quota when a regular request fills the cache during strategy loading', async () => {
+  const format = formats[0];
+  const { requests, created } = mockPreload(format);
+  const { ad, key } = fixture(format);
+  ad.showAd({});
+  runTimers(0);
+  const cachedAd = new FakeAdapter();
+  cache.cacheAdIfAbsent(cachedAd, 50, 60, 'foreground', key);
+  requests[0].callback(undefined, preloadPolicy());
+  await flush();
+
+  assert.equal(created.length, 0);
+  assert.equal(cache.getAdCacheModelFromCachedKey(key).adObject, cachedAd);
+  assert.equal(supplierFrequencyRecord().requestCount, 0);
+  assert.equal(timers.size, 0);
 });
 
 test('one active preload per slot and source, with retry on the next ad after strategy failure', () => {
