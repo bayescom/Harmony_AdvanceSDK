@@ -6,7 +6,8 @@ import { AdvanceServerReward, AdvanceSupplierModel } from '../model/AdvanceNetMo
 import { AdvanceAdInfo, AdvanceAdType } from '../model/AdvanceAdInfo';
 import { AdvanceError } from '../define/AdvanceError';
 import { AdvanceAdnReportTKEventType } from '../define/AdvanceDefine';
-import AdvanceNetwork from '../net/AdvanceNetwork';
+import { AdvanceSetting } from '../config/AdvanceSetting';
+import { AdvTKReportManager } from '../utils/TKPersistence/AdvTKReportManager';
 import { AdvanceADNUnitData } from './adn/AdvanceCommonAdapter';
 
 export class AdvanceUtil {
@@ -96,7 +97,7 @@ export class AdvanceAdnUtil {
     return unitData
   }
 
-  /** 同一渠道实例的同类事件只提交一轮 TK 上报。 */
+  /** 同一渠道实例的同类事件只入队一次，补发由 TK 组件负责。 */
   static reportAdnEvent(eventType: AdvanceAdnReportTKEventType, supplier: AdvanceSupplierModel,
     loadTimestamp: number, error?: AdvanceError): void {
     let reportUrls: string[]
@@ -125,21 +126,29 @@ export class AdvanceAdnUtil {
       default:
         return
     }
-    if (!reportUrls?.length) {
+    if (!Array.isArray(reportUrls) || !reportUrls.length) {
       return
     }
     const events = AdvanceAdnUtil.submittedEvents.get(supplier) ?? new Set<AdvanceAdnReportTKEventType>()
     if (events.has(eventType)) {
       return
     }
-    events.add(eventType)
-    AdvanceAdnUtil.submittedEvents.set(supplier, events)
-
-    reportUrls.forEach(async (url: string) => {
-      const reportUrl = AdvanceUtil.joinUrlParameters(url, eventType, supplier.sdk_price, loadTimestamp,
-        supplier.cachedReqId, error)
-      const success = await AdvanceNetwork.shared().reportUrl(reportUrl)
-      BYLog.debug(`AdvanceTK上报${success ? '成功' : '失败'}：${reportUrl}`)
-    })
+    try {
+      // 在事件发生时完成参数替换，补发沿用同一批最终 URL。
+      const resolvedURLs: string[] = []
+      for (const url of reportUrls) {
+        if (typeof url === 'string' && url.length) {
+          resolvedURLs.push(AdvanceUtil.joinUrlParameters(url, eventType, supplier.sdk_price, loadTimestamp,
+            supplier.cachedReqId, error))
+        }
+      }
+      if (resolvedURLs.length) {
+        AdvTKReportManager.sharedInstance().enqueueURLs(resolvedURLs, AdvanceSetting.get().appId, eventType)
+        events.add(eventType)
+        AdvanceAdnUtil.submittedEvents.set(supplier, events)
+      }
+    } catch (error) {
+      BYLog.printE(error)
+    }
   }
 }

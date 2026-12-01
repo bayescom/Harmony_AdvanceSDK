@@ -24,7 +24,9 @@ const placementId = 'aggregation-slot';
 const frequencyRecords = new Map();
 const strategyRequest = {};
 const configCache = {};
+const sdkAppId = 'test-sdk-app';
 const reportUrls = [];
+const reportBatches = [];
 const flush = () => new Promise(setImmediate);
 
 stubs.set(path.join(sdk, 'Index.ets'), publicApi);
@@ -36,9 +38,15 @@ stubs.set(at('basic/util/BYStrUtil'), {
   BYStrUtil: { isNotEmpty: (value) => !!value, replaceAll: (s, a, b) => s.split(a).join(b) }
 });
 stubs.set(at('advance/core/adn/AdvanceADNManager'), { AdvanceADNManager: adn });
-stubs.set(at('advance/net/AdvanceNetwork'), {
-  default: { shared: () => ({ reportUrl: async (url) => { reportUrls.push(url); return true; } }) }
-});
+stubs.set(at('advance/net/AdvanceNetwork'), { default: {} });
+stubs.set(at('advance/utils/TKPersistence/AdvTKReportManager'), { AdvTKReportManager: {
+  sharedInstance: () => ({
+    async enqueueURLs(urls, appId, eventType) {
+      reportBatches.push({ urls, appId, eventType });
+      reportUrls.push(...urls);
+    }
+  })
+} });
 stubs.set(at('advance/net/AdvanceStrategyRequest'), { AdvanceStrategyRequest: strategyRequest });
 stubs.set(at('advance/cache/AdvConfigCacheManager'), { AdvConfigCacheManager: configCache });
 stubs.set(at('basic/cache/BYPreferencesUtil'), { BYPreferencesUtil: {
@@ -74,6 +82,7 @@ const errors = load(at('advance/define/AdvanceError'));
 const common = load(at('advance/core/adn/AdvanceCommonAdapter'));
 Object.assign(publicApi, errors, common, { BYApp: host, BYLog: logger });
 const { AdvanceSupplierModel, AdvanceStrategyModel } = load(at('advance/model/AdvanceNetModel'));
+const { AdvanceSetting } = load(at('advance/config/AdvanceSetting'));
 const { AdvanceAdnLoadAdState, AdvanceAdnReportTKEventType } = load(at('advance/define/AdvanceDefine'));
 const { AdvanceAdCacheManager: cache } = load(at('advance/cache/AdvanceAdCacheManager'));
 const { AdvFrequencyControlManager: frequency } = load(at('advance/utils/AdvFrequencyControlManager'));
@@ -124,7 +133,9 @@ beforeEach(() => {
   cache.cache.clear();
   timers.clear();
   frequencyRecords.clear();
+  AdvanceSetting.get().appId = sdkAppId;
   reportUrls.length = 0;
+  reportBatches.length = 0;
   configCache.sdkConfig = () => undefined;
   configCache.strategyForAdspot = () => undefined;
   adn.loadADN = async () => undefined;
@@ -202,12 +213,14 @@ test('writing a new entry replaces an expired entry without a preceding cache re
   assert.equal(entry.expireTime, 120);
 });
 
-test('TK sends all URLs for an event once per supplier instance', () => {
+test('TK enqueues all resolved URLs with event metadata once per supplier instance', () => {
   const format = formats[0];
   const { ad, adapter, supplier } = fixture(format);
-  const exposureUrls = ['exposed?target=1', 'exposed?target=2'];
-  const clickUrl = 'clicked?target=1';
-  supplier.imptk = exposureUrls;
+  const exposureUrls = ['https://tracker.example/exposed/1?time=__TIME__',
+    'https://tracker.example/exposed/2?time=__TIME__'];
+  const clickUrl = 'https://tracker.example/clicked?time=__TIME__';
+  const resolved = (url) => url.replace('__TIME__', String(now));
+  supplier.imptk = [null, ...exposureUrls, ''];
   supplier.clicktk = [clickUrl];
   const callbacks = [];
   ad.mListener.onAdShow = () => callbacks.push('exposed');
@@ -218,14 +231,18 @@ test('TK sends all URLs for an event once per supplier instance', () => {
   ad.bridge.splash_didAdClick(adapter);
   ad.bridge.splash_didAdClick(adapter);
 
-  assert.deepEqual(reportUrls.map((url) => url.split('&')[0]), [...exposureUrls, clickUrl]);
+  assert.deepEqual(reportUrls.map((url) => url.split('&')[0]), [...exposureUrls, clickUrl].map(resolved));
+  assert.deepEqual(reportBatches.map(({ urls, appId, eventType }) => [urls.length, appId, eventType]), [
+    [2, sdkAppId, AdvanceAdnReportTKEventType.exposed],
+    [1, sdkAppId, AdvanceAdnReportTKEventType.clicked]
+  ]);
   assert.deepEqual(callbacks, ['exposed', 'exposed', 'clicked', 'clicked']);
 
   const next = fixture(format);
   assert.equal(next.supplier.sdk_id, supplier.sdk_id);
   next.supplier.imptk = exposureUrls;
   next.ad.bridge.splash_didAdShow(next.adapter);
-  assert.deepEqual(reportUrls.slice(3).map((url) => url.split('&')[0]), exposureUrls);
+  assert.deepEqual(reportUrls.slice(3).map((url) => url.split('&')[0]), exposureUrls.map(resolved));
 });
 
 for (const format of formats) {

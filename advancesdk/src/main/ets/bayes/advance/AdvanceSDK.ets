@@ -10,6 +10,7 @@ import { AdvCustomAdnCacheManager, AdvCustomAdnListInfo } from './cache/AdvCusto
 import AdvanceNetwork from './net/AdvanceNetwork'
 import { AdvanceError, ADV_ERR_SDK_INIT_FAILED } from './define/AdvanceError'
 import { AdvanceAdapterRepository } from './core/adn/AdvanceAdapterRepository'
+import { AdvTKReportManager } from './utils/TKPersistence/AdvTKReportManager'
 
 export class AdvanceSDK {
 
@@ -23,6 +24,8 @@ export class AdvanceSDK {
       AdvanceSetting.get().appId = appId
       BYConstant.context = context as common.UIAbilityContext
       BYLifecycle.registerLife(context)
+      // 离线初始化时也恢复待发 TK，联网后由队列继续补发。
+      AdvTKReportManager.sharedInstance().start()
       AdvanceAdapterRepository.loadBuiltInAdapterDescriptors()
       AdvanceSDK.cacheSDKCommonConfig()
 

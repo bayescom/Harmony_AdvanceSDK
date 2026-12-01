@@ -47,6 +47,15 @@ function fixture(cached, cacheWriteError, cacheReadError) {
   const logged = [];
   const setting = { appId: '' };
   const configCache = configCacheFor(setting);
+  const context = {};
+  const byConstant = {};
+  const tkStarts = [];
+  const tkManager = {
+    start() {
+      tkStarts.push({ context: byConstant.context, appId: setting.appId });
+      return new Promise(() => {});
+    }
+  };
   let descriptors = [];
   const network = {
     getCustomAdnListInfo: (version) => new Promise((resolve, reject) => {
@@ -57,7 +66,7 @@ function fixture(cached, cacheWriteError, cacheReadError) {
     })
   };
   const { AdvanceSDK: sdk } = load(path.join(advance, 'AdvanceSDK.ets'), {
-    '../basic/BYConstant': { BYConstant: {} },
+    '../basic/BYConstant': { BYConstant: byConstant },
     '../basic/BYLifecycle': { BYLifecycle: { registerLife() {} } },
     '../basic/BYLog': { BYLog: { printE: (error) => logged.push(error) } },
     '../basic/BYSetting': { BYSetting: {} },
@@ -76,16 +85,17 @@ function fixture(cached, cacheWriteError, cacheReadError) {
     } },
     './net/AdvanceNetwork': { default: { shared: () => network } },
     './define/AdvanceError': errors,
+    './utils/TKPersistence/AdvTKReportManager': { AdvTKReportManager: { sharedInstance: () => tkManager } },
     './core/adn/AdvanceAdapterRepository': { AdvanceAdapterRepository: {
       loadBuiltInAdapterDescriptors: () => { descriptors = []; },
       syncCustomAdaptersWithAdnList: (list) => { descriptors = list ?? []; }
     } }
   });
   return {
-    sdk, requests, configRequests, logged, setting, cached: () => cached,
+    sdk, requests, configRequests, logged, setting, context, tkStarts, tkManager, cached: () => cached,
     sdkConfig: () => configCache.AdvConfigCacheManager.sdkConfig(),
     descriptors: () => descriptors,
-    start: (appId = 'app') => sdk.start({}, appId)
+    start: (appId = 'app') => sdk.start(context, appId)
   };
 }
 
@@ -94,6 +104,7 @@ test('an empty AppId returns an initialization error without requesting configur
   assert.equal((await f.start('')).code, String(errors.ADV_ERR_SDK_INIT_FAILED));
   assert.equal(f.requests.length, 0);
   assert.equal(f.configRequests.length, 0);
+  assert.equal(f.tkStarts.length, 0);
 });
 
 test('cold initialization saves the ADN list before completion, including an empty list', async () => {
@@ -135,6 +146,7 @@ test('cached initialization resolves without waiting for the background refresh'
 test('cold request failure is returned to the caller and a subsequent initialization can retry', async () => {
   const f = fixture();
   const result = f.start();
+  assert.deepEqual(f.tkStarts, [{ context: f.context, appId: 'app' }]);
   const error = new errors.AdvanceError(1001, 'offline');
   f.requests[0].reject(error);
   assert.equal(await result, error);
@@ -143,6 +155,15 @@ test('cold request failure is returned to the caller and a subsequent initializa
   f.requests[1].resolve(info);
   assert.equal(await retry, undefined);
   assert.equal(f.cached(), info);
+  assert.equal(f.descriptors(), info.custom_adn_list);
+});
+
+test('a TK startup exception does not block SDK initialization', async () => {
+  const f = fixture(info);
+  const error = new Error('application context unavailable to TK');
+  f.tkManager.start = () => { throw error; };
+  assert.equal(await f.start(), undefined);
+  assert.equal(f.logged[0], error);
   assert.equal(f.descriptors(), info.custom_adn_list);
 });
 
