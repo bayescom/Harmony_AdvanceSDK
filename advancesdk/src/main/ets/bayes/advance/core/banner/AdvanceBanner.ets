@@ -8,6 +8,7 @@ import { AdvanceAdInfo, AdvanceError, BYApp, BYLog, ADV_ERR_AD_Invalid_Expired }
 import { AdvanceCommonBannerAdapterBridge } from '../adn/AdvanceCommonBannerAdapterBridge';
 import { AdvanceAdCacheManager } from '../../cache/AdvanceAdCacheManager';
 import { AdvanceAdType } from '../../model/AdvanceAdInfo';
+import { AdvMaterialCaptureNodeController } from '../../utils/MaterialInspection/AdvMaterialCaptureNodeController';
 
 export class AdvanceBanner extends AdvanceAdBase {
   constructor(option: AdvanceAdLoadConfig) {
@@ -16,6 +17,7 @@ export class AdvanceBanner extends AdvanceAdBase {
   }
 
   protected mListener?: AdvanceBannerListener
+  private materialCaptureController?: AdvMaterialCaptureNodeController
 
   // 广告策略加载失败
   protected override loadStrategyFailed(err: AdvanceError): void {
@@ -75,7 +77,14 @@ export class AdvanceBanner extends AdvanceAdBase {
       this.bridge.banner_didAdShowFailed(adapter, frequencyError)
       return undefined
     }
-    return adapter?.adapter_getAdComponent()
+    const controller = adapter?.adapter_getAdComponent()
+    if (!controller) {
+      return undefined
+    }
+    if (this.materialCaptureController?.adController !== controller) {
+      this.materialCaptureController = new AdvMaterialCaptureNodeController(controller)
+    }
+    return this.materialCaptureController
   }
 
   getAcceptWidth(): number {
@@ -105,7 +114,13 @@ export class AdvanceBanner extends AdvanceAdBase {
     },
     banner_didAdShow: (adapter: AdvanceCommonBannerAdapter) => {
       const supplier = this.matchSupplier(adapter)
-      this.recordAdImpression(supplier)
+      if (this.recordAdImpression(supplier)) {
+        // 渠道可能在获取视图时同步回调曝光，截帧时读取实际挂载的容器。
+        this.startMaterialInspection(supplier, {
+          getComponent: () => this.winAdapter === adapter ? this.materialCaptureController?.getCaptureComponent() :
+            undefined
+        })
+      }
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
     },
@@ -123,6 +138,8 @@ export class AdvanceBanner extends AdvanceAdBase {
       this.mListener?.onAdClick()
     },
     banner_didAdClose: () => {
+      this.finishMaterialInspection()
+      this.materialCaptureController = undefined
       this.mListener?.onAdClose()
       // 销毁各渠道Adapter对象
       this.destroyAdapters()

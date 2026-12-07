@@ -1,4 +1,4 @@
-import { AdvanceRenderFeedAdWrapper, BYConstant, BYCustomNodeController } from 'advancesdk';
+import { AdvanceRenderFeedAdWrapper, registerRenderFeedRootView, BYConstant, BYCustomNodeController } from 'advancesdk';
 import { NodeController } from '@kit.ArkUI';
 import { MercuryNative, MercuryNativeData } from 'mercury_ad';
 
@@ -41,8 +41,8 @@ export class AdvMercuryRenderFeedAdWrapper implements AdvanceRenderFeedAdWrapper
     return this.data?.getMaterialComponent()
   }
 
-  registerViewForInteraction(uiContext: UIContext, rootViewId: string, clickableViewIds:string[]) {
-
+  registerViewForInteraction(uiContext: UIContext, rootViewId: string, _clickableViewIds: string[]): void {
+    registerRenderFeedRootView(this, uiContext, rootViewId)
   }
 
   getClickHandler(): (event: ClickEvent) => void {

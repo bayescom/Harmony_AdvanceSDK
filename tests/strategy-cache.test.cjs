@@ -26,6 +26,7 @@ function load(name, imports = {}) {
 const define = load('define/AdvanceDefine');
 const models = load('model/AdvanceNetModel', { '../define/AdvanceDefine': define });
 const errors = load('define/AdvanceError');
+const constants = load('define/AdvanceConstant');
 
 function policy(id, setting = {}) {
   return models.AdvanceStrategyModel.fromJson({
@@ -73,11 +74,17 @@ function fixture(t) {
   const { AdvConfigCacheManager: cache } = load('cache/AdvConfigCacheManager', cacheImports);
   const requests = [];
   const rewardRequests = [];
+  const materialReports = [];
+  let materialResponse = { code: 1 };
   const network = { default: { shared: () => ({
     getStrategy: (req) => new Promise((resolve, reject) => requests.push({ req, resolve, reject })),
     verifyServerSideRewardedURL: async (url, parameters) => {
       rewardRequests.push({ url, parameters });
       return { code: 1 };
+    },
+    reportMaterialInspection: async (parameters) => {
+      materialReports.push(parameters);
+      return materialResponse;
     }
   }) } };
   let bundleInfo = Promise.resolve({ versionName: '1.0' });
@@ -91,13 +98,14 @@ function fixture(t) {
     '../core/AdvanceDeviceManager': { AdvanceDeviceManager: { getEncryptedDeviceInfo: async () => '' } },
     '../model/AdvanceNetModel': models,
     '../define/AdvanceError': errors,
-    '../define/AdvanceConstant': load('define/AdvanceConstant'),
+    '../define/AdvanceConstant': constants,
     '../core/adn/AdvanceADNManager': {},
     '../core/adn/AdvanceAdapterRepository': { AdvanceAdapterRepository: { allDescriptors: () => [] } }
   });
   const { AdvanceAdBase } = load('core/AdvanceAdBase', {
     '../../basic/BYLog': log,
     '../config/AdvanceSetting': advanceSetting,
+    '../define/AdvanceConstant': constants,
     '../define/AdvanceError': errors,
     '../model/AdvanceNetModel': models,
     '../net/AdvanceStrategyRequest': strategyRequest,
@@ -110,10 +118,12 @@ function fixture(t) {
     './adn/AdvanceADNManager': {},
     './autoLoad/AdvAutoLoadManager': {},
     '@kit.BasicServicesKit': time,
+    '@kit.ArkUI': {},
     '../../basic/BYUtil': byUtil,
     '../cache/AdvanceAdCacheManager': {},
     '../../../../../../Index': {},
     '../utils/AdvFrequencyControlManager': { AdvFrequencyControlManager: { consumeRequestQuotaForAdspotId() {} } },
+    '../utils/MaterialInspection/AdvMaterialCaptureManager': {},
     '../cache/AdvConfigCacheManager': { AdvConfigCacheManager: cache }
   });
   class TestAd extends AdvanceAdBase {
@@ -132,7 +142,8 @@ function fixture(t) {
     }
   }
   return {
-    cache, cacheDir, clock, fileSystem, requests, rewardRequests,
+    cache, cacheDir, clock, fileSystem, requests, rewardRequests, materialReports,
+    setMaterialResponse: (value) => { materialResponse = value; },
     reloadCache: () => load('cache/AdvConfigCacheManager', cacheImports).AdvConfigCacheManager,
     setBundleInfo: (value) => { bundleInfo = value; },
     request(config = { placementId: 'slot' }) {
@@ -164,6 +175,44 @@ test('a cold request saves a reusable strategy for its placement', async (t) => 
   assert.equal(cached.suppliers[0].isHit, false);
   assert.equal(cached.suppliers[0].imptk[0], data.suppliers[0].imptk[0]);
   assert.equal(cache.strategyForAdspot('other-slot'), undefined);
+});
+
+test('material inspection reports the current request ID and the cached ad ID separately', async (t) => {
+  const f = fixture(t);
+  const cached = policy('cached-strategy-id');
+  cached.suppliers[0].sdk_id = 'source';
+  cached.suppliers[0].adspotid = 'channel-slot';
+  f.cache.cacheStrategy('slot', cached);
+  const config = { placementId: 'slot' };
+  const load = f.request(config);
+  const supplier = load.results[0].data.suppliers[0];
+  supplier.cachedReqId = 'cached-ad-id';
+  config.reqId = 'changed-after-load';
+
+  const urls = ['https://example.org/material.png'];
+  assert.equal(await load.ad.reportMaterialInspection(supplier, 'sample', urls, 1700000000000), undefined);
+  assert.deepEqual(f.materialReports, [{
+    appid: 'app',
+    sdk_version: constants.AdvanceConstant.ADV_SDK_VERSION_NAME,
+    placement_id: 'slot',
+    adn_channel_id: '3',
+    adn_source_id: 'source',
+    adn_adspot_id: 'channel-slot',
+    request_id: 'current-request',
+    cached_reqid: 'cached-ad-id',
+    sample_id: 'sample',
+    exposure_timestamp: 1700000000000,
+    image_urls: urls
+  }]);
+  f.setMaterialResponse({ code: 3, msg: 'invalid inspection sample' });
+  const businessError = await load.ad.reportMaterialInspection(supplier, 'sample', urls, 1700000000000);
+  assert.deepEqual(businessError, new errors.AdvanceError(3, 'invalid inspection sample'));
+  const transportError = new errors.AdvanceError(503, 'unavailable');
+  f.setMaterialResponse(Promise.reject(transportError));
+  assert.equal(await load.ad.reportMaterialInspection(supplier, 'sample', urls, 1700000000000), transportError);
+  await flush();
+  f.requests[0].resolve(policy('refresh'));
+  await flush();
 });
 
 test('a cache hit starts immediately, uses the current ID for rewards, and refreshes once', async (t) => {

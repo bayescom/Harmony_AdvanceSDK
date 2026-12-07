@@ -1,5 +1,7 @@
 import http from '@ohos.net.http';
 import bundleManager from '@ohos.bundle.bundleManager';
+import { util } from '@kit.ArkTS';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { BYLog } from '../../basic/BYLog';
 import { AdvanceSDKConfig } from '../cache/AdvConfigCacheManager';
 import { AdvCustomAdnListInfo } from '../cache/AdvCustomAdnCacheManager';
@@ -14,11 +16,22 @@ import {
   ADV_ERR_NET_TIME_OUT
 } from '../define/AdvanceError';
 import { AdvanceStrategyModel } from '../model/AdvanceNetModel';
+import { AdvImageUploadResult, AdvNetworkImageFile } from '../model/AdvImageUploadResult';
 
 
 const TAG = "【AdvanceNetwork】";
 const baseUrl = "http://cruiser.bayescom.cn/"
 const baseUrlHttps = "https://cruiser.bayescom.cn/"
+const MaxImageBytes = 5 * 1024 * 1024
+const MaxImageUploadBytes = 20 * 1024 * 1024
+const ImageMimeTypes: Map<string, string> = new Map([
+  ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'],
+  ['png', 'image/png'],
+  ['gif', 'image/gif'],
+  ['webp', 'image/webp'],
+  ['bmp', 'image/bmp']
+])
 
 export default class AdvanceNetwork {
   private static instance: AdvanceNetwork;
@@ -56,6 +69,20 @@ export default class AdvanceNetwork {
     return result.data as ESObject
   }
 
+  // 提交素材巡检信息
+  async reportMaterialInspection(parameters: Record<string, string | number | string[]>): Promise<ESObject> {
+    const result = await sendRequest(getBaseUrl() + 'sdk_audit', http.RequestMethod.POST, parameters,
+      http.HttpDataType.OBJECT, true)
+    if (result.code !== 200) {
+      return Promise.reject(new AdvanceError(result.code, result.msg))
+    }
+    const data: ESObject = result.data as ESObject
+    if (!data || (typeof data.code !== 'number' && typeof data.code !== 'string')) {
+      return Promise.reject(new AdvanceError(ADV_ERR_NET_UNSUPPORT_TYPE, '素材巡检响应格式错误'))
+    }
+    return data
+  }
+
   // 获取自定义AdnList信息
   async getCustomAdnListInfo(version?: string): Promise<AdvCustomAdnListInfo> {
     const reqUrl = `${getBaseUrl()}custom_adn`
@@ -87,6 +114,60 @@ export default class AdvanceNetwork {
       return Promise.reject(new AdvanceError(ADV_ERR_DATA_NULL, 'SDK通用配置为空'))
     }
     return result.data as AdvanceSDKConfig
+  }
+
+  /**
+   * 上传 1～9 张图片，单张最多 5 MB，完整 multipart 请求最多 20 MB。
+   * 服务端返回的部分成功和全部失败结果均由调用方按批次结果处理。
+   */
+  async uploadImageFiles(imageFiles: AdvNetworkImageFile[]): Promise<AdvImageUploadResult> {
+    if (!Array.isArray(imageFiles) || imageFiles.length === 0 || imageFiles.length > 9) {
+      return Promise.reject(new AdvanceError(1, '单次上传图片数量须为 1～9 张'))
+    }
+
+    const boundary = 'Advance-' + util.generateRandomUUID()
+    const encoder = util.TextEncoder.create()
+    const lineBreak = encoder.encodeInto('\r\n')
+    const end = encoder.encodeInto('--' + boundary + '--\r\n')
+    const parts: Uint8Array[] = []
+    let size = end.byteLength
+    for (const file of imageFiles) {
+      if (!file || !(file.data instanceof ArrayBuffer) || !file.data.byteLength ||
+        typeof file.fileName !== 'string' || !file.fileName || /[\/"\\\r\n\u0000]/.test(file.fileName)) {
+        return Promise.reject(new AdvanceError(2, '图片数据或文件名无效'))
+      }
+      const dot = file.fileName.lastIndexOf('.')
+      const mimeType = dot > 0 ? ImageMimeTypes.get(file.fileName.slice(dot + 1).toLowerCase()) : undefined
+      if (!mimeType) {
+        return Promise.reject(new AdvanceError(2, '不支持该图片文件格式'))
+      }
+      if (file.data.byteLength > MaxImageBytes) {
+        return Promise.reject(new AdvanceError(3, '单张图片不得超过 5 MB'))
+      }
+
+      const header = encoder.encodeInto('--' + boundary + '\r\n' +
+        'Content-Disposition: form-data; name="images"; filename="' + file.fileName + '"\r\n' +
+        'Content-Type: ' + mimeType + '\r\n\r\n')
+      size += header.byteLength + file.data.byteLength + lineBreak.byteLength
+      if (size > MaxImageUploadBytes) {
+        return Promise.reject(new AdvanceError(3, '完整上传请求不得超过 20 MB'))
+      }
+      parts.push(header, new Uint8Array(file.data), lineBreak)
+    }
+    parts.push(end)
+
+    const body = new Uint8Array(size)
+    let offset = 0
+    for (const part of parts) {
+      body.set(part, offset)
+      offset += part.byteLength
+    }
+    const result = await postUploadRequest(baseUrlHttps + 'upload_images', body.buffer,
+      'multipart/form-data; boundary=' + boundary, 15000) as AdvImageUploadResult
+    if (!Number.isFinite(result.code)) {
+      return Promise.reject(new AdvanceError(ADV_ERR_NET_UNSUPPORT_TYPE, '图片上传响应格式错误'))
+    }
+    return result
   }
 
 }
@@ -230,6 +311,55 @@ async function sendRequest(
       resolve(res);
     }
   });
+}
+
+async function postUploadRequest(url: string, body: string | ArrayBuffer, contentType: string,
+  timeout: number): Promise<Object> {
+  let request: http.HttpRequest | undefined
+  let response: http.HttpResponse
+  try {
+    request = http.createHttp()
+    const headers: Record<string, string> = { 'Content-Type': contentType }
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.POST,
+      header: headers,
+      extraData: body,
+      expectDataType: http.HttpDataType.STRING,
+      connectTimeout: timeout,
+      readTimeout: timeout
+    }
+    response = await request.request(url, options)
+  } catch (error) {
+    const failure = error as BusinessError
+    return Promise.reject(new AdvanceError(failure.code ?? ADV_ERR_NET_FAILED, failure.message))
+  } finally {
+    try {
+      request?.destroy()
+    } catch (error) {
+      BYLog.printE(error)
+    }
+  }
+
+  if (response.responseCode < 200 || response.responseCode >= 300) {
+    return Promise.reject(new AdvanceError(response.responseCode, '上传请求失败'))
+  }
+  const result = typeof response.result === 'string' ? parseJsonObject(response.result) : undefined
+  if (result) {
+    return result
+  }
+  return Promise.reject(new AdvanceError(ADV_ERR_NET_UNSUPPORT_TYPE, '上传响应格式错误'))
+}
+
+function parseJsonObject(body: string): Object | undefined {
+  try {
+    const result = JSON.parse(body) as Object
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      return result
+    }
+  } catch (_) {
+    // 调用方根据响应类型返回对应错误。
+  }
+  return undefined
 }
 
 function getBaseUrl(): string {

@@ -1,4 +1,4 @@
-import { AdvanceRenderFeedAdWrapper } from 'advancesdk';
+import { AdvanceRenderFeedAdWrapper, registerRenderFeedRootView } from 'advancesdk';
 import { NodeController } from '@kit.ArkUI';
 import { GDTAdPattern, GDTManualAd } from '@gdt/gdt-union-sdk';
 import { GDTAdData } from '@gdt/gdt-union-sdk/src/main/ets/e/g/l2';
@@ -60,7 +60,8 @@ export class AdvGDTRenderFeedAdWrapper implements AdvanceRenderFeedAdWrapper {
     return this.ad.getAdComponent()
   }
 
-  registerViewForInteraction(uiContext: UIContext, rootViewId: string, clickableViewIds:string[]) {
+  registerViewForInteraction(uiContext: UIContext, rootViewId: string, clickableViewIds: string[]): void {
+    registerRenderFeedRootView(this, uiContext, rootViewId)
     this.ad.registerViewForInteraction(uiContext, rootViewId, clickableViewIds)
   }
 

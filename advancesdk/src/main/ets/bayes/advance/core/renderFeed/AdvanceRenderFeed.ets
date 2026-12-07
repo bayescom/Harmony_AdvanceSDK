@@ -1,7 +1,7 @@
 import { AdvanceAdBase } from '../AdvanceAdBase';
 import { AdvanceRenderFeedListener } from '../AdvanceAdOpenListener';
 import { AdvanceCommonRenderFeedAdapter } from '../adn/AdvanceCommonAdapter';
-import { AdvanceRenderFeedAdWrapper } from './AdvanceRenderFeedAdWrapper';
+import { AdvanceRenderFeedAdWrapper, getRenderFeedCaptureComponent } from './AdvanceRenderFeedAdWrapper';
 import { AdvanceAdnLoadAdState, AdvanceAdnReportTKEventType } from '../../define/AdvanceDefine';
 import { AdvanceAdInfo, AdvanceError, AdvanceAdLoadConfig, BYApp, BYLog } from '../../../../../../../Index';
 import { AdvanceCommonRenderFeedAdapterBridge } from '../adn/AdvanceCommonRenderFeedAdapterBridge';
@@ -15,6 +15,7 @@ export class AdvanceRenderFeed extends AdvanceAdBase {
   }
 
   private mListener?: AdvanceRenderFeedListener
+  private materialCaptureWrapper?: AdvanceRenderFeedAdWrapper
 
   // 广告策略加载失败
   protected override loadStrategyFailed(err: AdvanceError): void {
@@ -82,6 +83,7 @@ export class AdvanceRenderFeed extends AdvanceAdBase {
         this.bridge.renderFeed_didAdRenderFail(adapter, frequencyError)
         return
       }
+      this.materialCaptureWrapper = wrapper
       this.mListener?.onRenderSuccess(wrapper)
     },
     renderFeed_didAdRenderFail: (adapter: AdvanceCommonRenderFeedAdapter, error: AdvanceError) => {
@@ -93,7 +95,12 @@ export class AdvanceRenderFeed extends AdvanceAdBase {
     },
     renderFeed_didAdShow: (adapter: AdvanceCommonRenderFeedAdapter) => {
       const supplier = this.matchSupplier(adapter)
-      this.recordAdImpression(supplier)
+      if (this.recordAdImpression(supplier)) {
+        this.startMaterialInspection(supplier, {
+          getComponent: () => this.winAdapter === adapter && this.materialCaptureWrapper ?
+            getRenderFeedCaptureComponent(this.materialCaptureWrapper) : undefined
+        })
+      }
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
     },

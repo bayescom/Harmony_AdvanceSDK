@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>图片预览</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: #f3f5fa;
+      color: #17223a;
+      font: 1rem/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    main {
+      width: min(100% - 2.5rem, 60rem);
+      margin: clamp(2rem, 6vw, 4.5rem) auto;
+    }
+
+    h1 {
+      margin: 0 0 1.5rem;
+      font-size: clamp(1.75rem, 4vw, 2.375rem);
+      line-height: 1.2;
+    }
+
+    form {
+      margin-bottom: 1.25rem;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 0.5rem;
+      font-weight: 600;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.625rem;
+    }
+
+    input, button {
+      min-height: 3rem;
+      border-radius: 0.625rem;
+      font: inherit;
+    }
+
+    input {
+      width: 100%;
+      padding: 0.625rem 0.875rem;
+      border: 1px solid #858fa3;
+      background: #fff;
+      color: inherit;
+    }
+
+    input::placeholder {
+      color: #626e83;
+    }
+
+    button {
+      padding: 0.625rem 1.375rem;
+      border: 1px solid #254bc0;
+      background: #254bc0;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #1a3691;
+    }
+
+    input:focus-visible, button:focus-visible {
+      outline: 2px solid #254bc0;
+      outline-offset: 3px;
+    }
+
+    .preview {
+      overflow: hidden;
+      border: 1px solid #c6cedd;
+      border-radius: 0.875rem;
+      background: #fff;
+    }
+
+    .canvas {
+      display: grid;
+      min-height: clamp(14rem, 45vh, 24rem);
+      padding: 1rem;
+      place-items: center;
+      background: repeating-conic-gradient(#e7ebf3 0% 25%, #f8f9fc 0% 50%) 0 0 / 24px 24px;
+    }
+
+    .canvas img {
+      display: block;
+      max-width: 100%;
+      max-height: 65vh;
+      object-fit: contain;
+    }
+
+    .status {
+      min-height: 3rem;
+      margin: 0;
+      padding: 0.75rem 1rem;
+      border-top: 1px solid #c6cedd;
+      color: #45526a;
+      font-size: 0.9375rem;
+    }
+
+    .status.error {
+      color: #a42633;
+    }
+
+    @media (max-width: 28rem) {
+      .controls {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>图片预览</h1>
+    <form id="preview-form" novalidate>
+      <label for="image-url">图片 URL</label>
+      <div class="controls">
+        <input id="image-url" type="url" inputmode="url" autocomplete="off"
+          autocapitalize="off" spellcheck="false" placeholder="https://example.com/image.jpg" required>
+        <button type="submit">预览</button>
+      </div>
+    </form>
+    <section class="preview" aria-label="图片预览区">
+      <div id="preview" class="canvas"></div>
+      <p id="status" class="status" role="status">等待图片</p>
+    </section>
+  </main>
+  <script>
+    const form = document.getElementById('preview-form');
+    const address = document.getElementById('image-url');
+    const preview = document.getElementById('preview');
+    const status = document.getElementById('status');
+    let activeImage;
+    let sizeRequest;
+
+    function showStatus(message, isError = false) {
+      status.textContent = message;
+      status.classList.toggle('error', isError);
+    }
+
+    async function getFileSize(url, startedAt, signal) {
+      const timing = performance.getEntriesByName(url, 'resource').at(-1);
+      if (timing?.initiatorType === 'img' && timing.startTime >= startedAt && timing.decodedBodySize > 0) {
+        return timing.decodedBodySize;
+      }
+      try {
+        const response = await fetch(url, { signal });
+        if (response.ok) {
+          return (await response.blob()).size;
+        }
+      } catch {
+        // 图片仍可预览，部分服务器限制浏览器读取图片数据。
+      }
+      return undefined;
+    }
+
+    function formatFileSize(bytes) {
+      if (bytes < 1024) {
+        return `${bytes} B`;
+      }
+      const unit = bytes < 1024 ** 2 ? 'KB' : 'MB';
+      const divisor = unit === 'KB' ? 1024 : 1024 ** 2;
+      return `${(bytes / divisor).toFixed(2)} ${unit}（${bytes.toLocaleString('zh-CN')} B）`;
+    }
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      sizeRequest?.abort();
+      activeImage = undefined;
+      preview.replaceChildren();
+
+      let url;
+      try {
+        url = new URL(address.value.trim());
+      } catch {
+        showStatus('请输入有效的图片 URL。', true);
+        address.focus();
+        return;
+      }
+
+      showStatus('图片加载中…');
+      const image = new Image();
+      activeImage = image;
+      image.alt = '预览图片';
+      const startedAt = performance.now();
+      image.addEventListener('load', async () => {
+        if (activeImage !== image) {
+          return;
+        }
+        preview.replaceChildren(image);
+        const dimensions = `尺寸 ${image.naturalWidth} × ${image.naturalHeight} px`;
+        showStatus(`${dimensions} · 正在读取文件大小…`);
+        sizeRequest = new AbortController();
+        const bytes = await getFileSize(image.currentSrc || url.href, startedAt, sizeRequest.signal);
+        if (activeImage === image) {
+          const size = bytes === undefined ? '无法读取' : formatFileSize(bytes);
+          showStatus(`${dimensions} · 文件大小 ${size}`);
+        }
+      });
+      image.addEventListener('error', () => {
+        if (activeImage === image) {
+          showStatus('图片加载失败，请检查地址或访问权限。', true);
+        }
+      });
+      image.src = url.href;
+    });
+  </script>
+</body>
+</html>

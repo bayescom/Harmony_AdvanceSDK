@@ -1,5 +1,5 @@
 import { CSJArrayList, CSJConstant, CSJFeedAd } from '@csj/openadsdk';
-import { AdvanceRenderFeedAdWrapper, BYCustomNodeController, BYStrUtil } from 'advancesdk';
+import { AdvanceRenderFeedAdWrapper, registerRenderFeedRootView, BYCustomNodeController, BYStrUtil } from 'advancesdk';
 import { NodeController } from '@kit.ArkUI';
 
 export class AdvCSJRenderFeedAdWrapper implements AdvanceRenderFeedAdWrapper {
@@ -65,7 +65,8 @@ export class AdvCSJRenderFeedAdWrapper implements AdvanceRenderFeedAdWrapper {
     return this.ad.getAdComponent()
   }
 
-  registerViewForInteraction(uiContext: UIContext, rootViewId: string, clickableViewIds:string[]) {
+  registerViewForInteraction(uiContext: UIContext, rootViewId: string, clickableViewIds: string[]): void {
+    registerRenderFeedRootView(this, uiContext, rootViewId)
     let clickIds = new CSJArrayList<string>()
     for (const element of clickableViewIds) {
       clickIds.addAdId(element)

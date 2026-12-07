@@ -79,7 +79,8 @@ export class AdvanceRewardVideo extends AdvanceAdBase {
     if (!windowStage) {
       windowStage = BYApp.getWindowStage()
     }
-    adapter.adapter_showAd(windowStage)
+    this.materialCaptureWindowStage = windowStage
+    adapter?.adapter_showAd(windowStage)
   }
 
   protected bridge: AdvanceCommonRewardVideoAdapterBridge = {
@@ -101,7 +102,9 @@ export class AdvanceRewardVideo extends AdvanceAdBase {
     },
     rewardVideo_didAdShow: (adapter: AdvanceCommonRewardVideoAdapter) => {
       const supplier = this.matchSupplier(adapter)
-      this.recordAdImpression(supplier)
+      if (this.recordAdImpression(supplier)) {
+        this.startMaterialInspection(supplier)
+      }
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
     },
@@ -119,6 +122,7 @@ export class AdvanceRewardVideo extends AdvanceAdBase {
       this.mListener?.onAdClick()
     },
     rewardVideo_didAdClose: (adapter: AdvanceCommonRewardVideoAdapter) => {
+      this.finishMaterialInspection()
       this.mListener?.onAdClose()
       // 销毁各渠道Adapter对象
       this.destroyAdapters()

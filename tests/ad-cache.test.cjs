@@ -27,7 +27,25 @@ const configCache = {};
 const sdkAppId = 'test-sdk-app';
 const reportUrls = [];
 const reportBatches = [];
+const windowApi = {};
+const materialCaptures = [];
+const materialReports = [];
 const flush = () => new Promise(setImmediate);
+
+class FakeMaterialCaptureManager {
+  startCaptureIfNeeded(target, sourceId) {
+    materialCaptures.push({ manager: this, target, sourceId });
+    return new Promise((resolve) => { this.complete = resolve; });
+  }
+  finishCapture() { this.finished = true; }
+}
+
+class FakeNodeController {}
+
+class FakeBuilderNode {
+  build(_builder, params) { this.node = params; }
+  getFrameNode() { return this.node; }
+}
 
 stubs.set(path.join(sdk, 'Index.ets'), publicApi);
 stubs.set(at('basic/BYLog'), { BYLog: logger });
@@ -38,7 +56,12 @@ stubs.set(at('basic/util/BYStrUtil'), {
   BYStrUtil: { isNotEmpty: (value) => !!value, replaceAll: (s, a, b) => s.split(a).join(b) }
 });
 stubs.set(at('advance/core/adn/AdvanceADNManager'), { AdvanceADNManager: adn });
-stubs.set(at('advance/net/AdvanceNetwork'), { default: {} });
+stubs.set(at('advance/net/AdvanceNetwork'), { default: { shared: () => ({
+  async reportMaterialInspection(parameters) {
+    materialReports.push(parameters);
+    return { code: 1 };
+  }
+}) } });
 stubs.set(at('advance/utils/TKPersistence/AdvTKReportManager'), { AdvTKReportManager: {
   sharedInstance: () => ({
     async enqueueURLs(urls, appId, eventType) {
@@ -49,11 +72,16 @@ stubs.set(at('advance/utils/TKPersistence/AdvTKReportManager'), { AdvTKReportMan
 } });
 stubs.set(at('advance/net/AdvanceStrategyRequest'), { AdvanceStrategyRequest: strategyRequest });
 stubs.set(at('advance/cache/AdvConfigCacheManager'), { AdvConfigCacheManager: configCache });
+stubs.set(at('advance/utils/MaterialInspection/AdvMaterialCaptureManager'), {
+  AdvMaterialCaptureManager: FakeMaterialCaptureManager,
+  AdvMaterialCaptureStatus: { uploaded: 0 }
+});
 stubs.set(at('basic/cache/BYPreferencesUtil'), { BYPreferencesUtil: {
   getStringSync: (key, fallback) => frequencyRecords.get(key) ?? fallback,
   putSync: (key, value) => frequencyRecords.set(key, value)
 } });
 stubs.set('@kit.BasicServicesKit', { systemDateTime: { getTime: () => now } });
+stubs.set('@kit.ArkUI', { window: windowApi, NodeController: FakeNodeController, BuilderNode: FakeBuilderNode });
 
 function load(file) {
   if (stubs.has(file)) return stubs.get(file);
@@ -71,10 +99,11 @@ function load(file) {
     assert.ok(id.startsWith('.'), `Unexpected platform dependency: ${id}`);
     return load(path.resolve(path.dirname(file), id) + '.ets');
   };
-  compileFunction(compiled.outputText, ['require', 'module', 'exports', 'setTimeout', 'clearTimeout'],
+  compileFunction(compiled.outputText, ['require', 'module', 'exports', 'setTimeout', 'clearTimeout', 'wrapBuilder'],
     { filename: file })(requireEts, module, module.exports,
     (callback, delay) => { const id = ++sequence; timers.set(id, { callback, delay }); return id; },
-    (id) => timers.delete(id));
+    (id) => timers.delete(id),
+    (builder) => builder);
   return module.exports;
 }
 
@@ -86,6 +115,9 @@ const { AdvanceSetting } = load(at('advance/config/AdvanceSetting'));
 const { AdvanceAdnLoadAdState, AdvanceAdnReportTKEventType } = load(at('advance/define/AdvanceDefine'));
 const { AdvanceAdCacheManager: cache } = load(at('advance/cache/AdvanceAdCacheManager'));
 const { AdvFrequencyControlManager: frequency } = load(at('advance/utils/AdvFrequencyControlManager'));
+const { registerRenderFeedRootView } = load(at('advance/core/renderFeed/AdvanceRenderFeedAdWrapper'));
+stubs.set('advancesdk', { registerRenderFeedRootView });
+stubs.set('@gdt/gdt-union-sdk', {});
 const formats = [
   ['splash', 'splash/AdvanceSplash', 'AdvanceSplash', false],
   ['interstitial', 'interstitial/AdvanceInterstital', 'AdvanceInterstitial', false],
@@ -101,7 +133,7 @@ class FakeAdapter extends common.AdvanceCommonAdapter {
   constructor() { super(new common.AdvanceADNUnitData()); this.valid = true; }
   adapter_loadAd() { throw new Error('Cached ads must not load again'); }
   adapter_isAdValid() { return this.valid; }
-  adapter_showAd() { this.onShow?.(); }
+  adapter_showAd(stage) { this.onShow?.(stage); }
   adapter_render() { this.onRender?.(); }
   adapter_setSplashBridge(bridge) { this.bridge = bridge; }
   adapter_setInterstitialBridge(bridge) { this.bridge = bridge; }
@@ -136,8 +168,12 @@ beforeEach(() => {
   AdvanceSetting.get().appId = sdkAppId;
   reportUrls.length = 0;
   reportBatches.length = 0;
+  materialCaptures.length = 0;
+  materialReports.length = 0;
+  windowApi.getLastWindow = async (context) => context.topWindow;
   configCache.sdkConfig = () => undefined;
   configCache.strategyForAdspot = () => undefined;
+  configCache.materialInspectionConfig = () => undefined;
   adn.loadADN = async () => undefined;
   adn.generateAdnAdapter = async () => { throw new Error('Expected a cache hit'); };
 });
@@ -350,6 +386,67 @@ for (const format of formats) {
 }
 
 for (const format of formats.filter((f) => !f.embedded)) {
+  test(`${format.prefix}: showAd skips presentation when there is no winning adapter`, () => {
+    const { ad, adapter } = fixture(format);
+    const stage = {};
+    let presentations = 0;
+    adapter.onShow = (passedStage) => {
+      assert.equal(passedStage, stage);
+      presentations++;
+    };
+    ad.mListener.onAdShowFailed = (error) => assert.fail(error);
+
+    ad.winAdapter = undefined;
+    assert.doesNotThrow(() => ad.showAd(stage));
+    assert.equal(presentations, 0);
+
+    ad.winAdapter = adapter;
+    ad.showAd(stage);
+    assert.equal(presentations, 1);
+  });
+
+  test(`${format.prefix}: first exposure samples the presentation window and reports after image upload`, async () => {
+    const { ad, adapter, supplier } = fixture(format);
+    const name = format.prefix;
+    const exposureTime = now;
+    const topWindow = {};
+    const mainWindow = { getUIContext: () => ({ getHostContext: () => ({ topWindow }) }) };
+    const stage = { getMainWindowSync: () => mainWindow };
+    configCache.materialInspectionConfig = () => ({ enable: 1 });
+    ad.currentRequestId = 'exposure-request';
+    supplier.cachedReqId = 'cached-request';
+    adapter.onShow = (passedStage) => {
+      assert.equal(passedStage, stage);
+      ad.bridge[`${name}_didAdShow`](adapter);
+      ad.bridge[`${name}_didAdShow`](adapter);
+    };
+    ad.showAd(stage);
+    await flush();
+
+    assert.equal(materialCaptures.length, 1);
+    assert.equal(materialReports.length, 0);
+    const { manager, target, sourceId } = materialCaptures[0];
+    assert.equal(target.window, topWindow);
+    assert.equal(sourceId, supplier.sdk_id);
+    assert.equal(target.getVideoSource, undefined);
+
+    ad.mListener.onAdClose = () => assert.equal(manager.finished, true);
+    ad.bridge[`${name}_didAdClose`](adapter);
+    ad.currentRequestId = 'later-request';
+    now += 2000;
+    manager.complete({ status: 0, sampleId: 'material-sample', urls: ['https://example.com/frame.jpg'] });
+    await flush();
+
+    assert.equal(materialReports.length, 1);
+    const report = materialReports[0];
+    assert.equal(report.adn_source_id, supplier.sdk_id);
+    assert.equal(report.request_id, 'exposure-request');
+    assert.equal(report.cached_reqid, 'cached-request');
+    assert.equal(report.exposure_timestamp, exposureTime);
+    assert.equal(report.sample_id, 'material-sample');
+    assert.deepEqual(report.image_urls, ['https://example.com/frame.jpg']);
+  });
+
   test(`${format.prefix}: display limit is checked before cache removal and validity`, () => {
     const { ad, adapter, supplier, key } = fixture(format);
     setAdspotLimits({ imp_limit: 1 });
@@ -388,13 +485,28 @@ for (const format of formats.filter((f) => !f.embedded)) {
   });
 }
 
+test('material inspection cannot start after the ad closes during window lookup', async () => {
+  const { ad, adapter } = fixture(formats.find((format) => format.prefix === 'splash'));
+  const stage = { getMainWindowSync: () => ({ getUIContext: () => ({ getHostContext: () => ({}) }) }) };
+  let resolveWindow;
+  windowApi.getLastWindow = () => new Promise((resolve) => { resolveWindow = resolve; });
+  configCache.materialInspectionConfig = () => ({ enable: 1 });
+  adapter.onShow = () => ad.bridge.splash_didAdShow(adapter);
+  ad.showAd(stage);
+  ad.bridge.splash_didAdClose(adapter);
+  resolveWindow({});
+  await flush();
+  assert.equal(materialCaptures.length, 0);
+  assert.equal(materialReports.length, 0);
+});
+
 test('Banner delivers the component when ready and within display frequency limits', () => {
   const format = formats.find((item) => item.prefix === 'banner');
   assert.equal(new format.Ad({ placementId }).getAdComponent(), undefined);
   const { ad, adapter, supplier } = fixture(format);
   const component = {};
   adapter.adapter_getAdComponent = () => component;
-  assert.equal(ad.getAdComponent(), component);
+  assert.equal(ad.getAdComponent().makeNode({}).controller, component);
 
   setAdspotLimits({ click_limit: 1 });
   frequency.recordClickForAdspotId(placementId);
@@ -408,6 +520,75 @@ test('Banner delivers the component when ready and within display frequency limi
   setAdspotLimits({});
   assert.equal(ad.getAdComponent(), undefined);
   assert.equal(failure?.code, String(errors.ADV_ERR_SUPPLIER_CLICK_DAILY_LIMIT));
+});
+
+test('Banner samples the mounted container when getting the controller triggers exposure synchronously', async () => {
+  const { ad, adapter, supplier } = fixture(formats.find((format) => format.prefix === 'banner'));
+  const channelController = new FakeNodeController();
+  configCache.materialInspectionConfig = () => ({ enable: 1 });
+  adapter.adapter_getAdComponent = () => {
+    ad.bridge.banner_didAdShow(adapter);
+    return channelController;
+  };
+  const controller = ad.getAdComponent();
+  assert.equal(ad.getAdComponent(), controller);
+  assert.equal(materialCaptures.length, 1);
+  const { manager, target, sourceId } = materialCaptures[0];
+  assert.equal(sourceId, supplier.sdk_id);
+  assert.equal(target.window, undefined);
+  assert.equal(target.getComponent(), undefined);
+
+  const uiContext = {};
+  const node = controller.makeNode(uiContext);
+  assert.equal(node.controller, channelController);
+  assert.deepEqual(target.getComponent(), { uiContext, componentId: node.componentId });
+
+  assert.equal(materialReports.length, 0);
+  ad.mListener.onAdClose = () => assert.equal(manager.finished, true);
+  ad.bridge.banner_didAdClose();
+  assert.equal(target.getComponent(), undefined);
+  manager.complete({ status: 0, sampleId: 'banner-sample', urls: ['https://example.com/banner.jpg'] });
+  await flush();
+  assert.equal(materialReports.length, 1);
+  assert.equal(materialReports[0].sample_id, 'banner-sample');
+  assert.deepEqual(materialReports[0].image_urls, ['https://example.com/banner.jpg']);
+});
+
+test('template feed samples the mounted container for the current channel controller', async () => {
+  const format = formats.find((item) => item.prefix === 'nativeExpress');
+  assert.equal(new format.Ad({ placementId }).getAdComponent(), undefined);
+  const { ad, adapter, supplier } = fixture(format);
+  let channelController = new FakeNodeController();
+  configCache.materialInspectionConfig = () => ({ enable: 1 });
+  adapter.adapter_getAdComponent = () => {
+    ad.bridge.nativeExpress_didAdShow(adapter);
+    return channelController;
+  };
+
+  const firstController = ad.getAdComponent();
+  assert.equal(ad.getAdComponent(), firstController);
+  channelController = new FakeNodeController();
+  const controller = ad.getAdComponent();
+  assert.notEqual(controller, firstController);
+  assert.equal(materialCaptures.length, 1);
+  const { manager, target, sourceId } = materialCaptures[0];
+  assert.equal(sourceId, supplier.sdk_id);
+  assert.equal(target.window, undefined);
+  assert.equal(target.getComponent(), undefined);
+
+  const uiContext = {};
+  const node = controller.makeNode(uiContext);
+  assert.equal(node.controller, channelController);
+  assert.deepEqual(target.getComponent(), { uiContext, componentId: node.componentId });
+
+  ad.mListener.onAdClose = () => assert.equal(manager.finished, true);
+  ad.bridge.nativeExpress_didAdClose(adapter);
+  assert.equal(target.getComponent(), undefined);
+  manager.complete({ status: 0, sampleId: 'feed-sample', urls: ['https://example.com/feed.jpg'] });
+  await flush();
+  assert.equal(materialReports.length, 1);
+  assert.equal(materialReports[0].sample_id, 'feed-sample');
+  assert.deepEqual(materialReports[0].image_urls, ['https://example.com/feed.jpg']);
 });
 
 test('template feed routes a frequency rejection through the render failure callback', () => {
@@ -424,6 +605,60 @@ test('template feed routes a frequency rejection through the render failure call
   frequency.recordValidImpressionForSupplier(supplier);
   ad.bridge.nativeExpress_didAdRenderSuccess(adapter);
   assert.equal(failure?.code, String(errors.ADV_ERR_SUPPLIER_IMPRESSION_DAILY_LIMIT));
+});
+
+test('self-rendered feed samples its registered root even if channel registration reports exposure synchronously', async () => {
+  const { ad, adapter, supplier } = fixture(formats.find((format) => format.prefix === 'renderFeed'));
+  const { AdvGDTRenderFeedAdWrapper } = load(path.resolve(__dirname, '../gdt_adapter/src/main/ets/gdtadapter',
+    'AdvGDTRenderFeedAdapter/AdvGDTRenderFeedAdWrapper.ets'));
+  const uiContext = {};
+  const rootViewId = 'render-feed-root';
+  const clickableIds = ['render-feed-button'];
+  const captureComponent = { uiContext, componentId: rootViewId };
+  const wrapper = new AdvGDTRenderFeedAdWrapper({
+    getAdData: () => ({}),
+    registerViewForInteraction(context, viewId, ids) {
+      assert.deepEqual([context, viewId, ids], [uiContext, rootViewId, clickableIds]);
+      ad.bridge.renderFeed_didAdShow(adapter);
+      assert.deepEqual(materialCaptures[0].target.getComponent(), captureComponent);
+    }
+  });
+  configCache.materialInspectionConfig = () => ({ enable: 1 });
+  ad.mListener.onRenderSuccess = (delivered) => {
+    assert.equal(delivered, wrapper);
+    delivered.registerViewForInteraction(uiContext, rootViewId, clickableIds);
+  };
+
+  ad.bridge.renderFeed_didAdRenderSuccess(adapter, wrapper);
+  ad.bridge.renderFeed_didAdShow(adapter);
+  assert.equal(materialCaptures.length, 1);
+  const { manager, target, sourceId } = materialCaptures[0];
+  assert.equal(sourceId, supplier.sdk_id);
+  assert.equal(target.window, undefined);
+  manager.complete({ status: 0, sampleId: 'render-feed-sample', urls: ['https://example.com/render-feed.jpg'] });
+  await flush();
+  assert.equal(materialReports.length, 1);
+  assert.equal(materialReports[0].sample_id, 'render-feed-sample');
+});
+
+test('self-rendered feed keeps root registration scoped to each wrapper', () => {
+  const { ad, adapter } = fixture(formats.find((format) => format.prefix === 'renderFeed'));
+  const wrapper = {
+    registerViewForInteraction(context, viewId) { registerRenderFeedRootView(this, context, viewId); }
+  };
+  const otherWrapper = {};
+  const uiContext = {};
+  const rootViewId = 'render-feed-root';
+  configCache.materialInspectionConfig = () => ({ enable: 1 });
+  ad.bridge.renderFeed_didAdRenderSuccess(adapter, wrapper);
+  wrapper.registerViewForInteraction(uiContext, rootViewId, []);
+  registerRenderFeedRootView(otherWrapper, {}, 'other-feed-root');
+  ad.bridge.renderFeed_didAdShow(adapter);
+  assert.equal(materialCaptures.length, 1);
+  assert.deepEqual(materialCaptures[0].target.getComponent(), { uiContext, componentId: rootViewId });
+  wrapper.registerViewForInteraction(uiContext, '', []);
+  assert.equal(materialCaptures[0].target.getComponent(), undefined);
+  materialCaptures[0].manager.complete({ status: 1 });
 });
 
 test('self-rendered feed checks display frequency before delivering its wrapper', () => {

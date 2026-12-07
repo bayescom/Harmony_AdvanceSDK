@@ -1,4 +1,4 @@
-import { AdvanceRenderFeedAdWrapper, BYConstant, BYCustomNodeController } from 'advancesdk';
+import { AdvanceRenderFeedAdWrapper, registerRenderFeedRootView, BYConstant, BYCustomNodeController } from 'advancesdk';
 import { NodeController } from '@kit.ArkUI';
 import { KSAdImage, KSAdInteractionType, KSAdMaterialType, KSAdSourceLogoType,
   KSBuildNativeAdVideoView,
@@ -60,8 +60,8 @@ export class AdvKSRenderFeedAdWrapper implements AdvanceRenderFeedAdWrapper {
     return new BYCustomNodeController(wrapBuilder(KSBuildNativeAdVideoView), this.ad)
   }
 
-  registerViewForInteraction(uiContext: UIContext, rootViewId: string, clickableViewIds:string[]) {
-
+  registerViewForInteraction(uiContext: UIContext, rootViewId: string, _clickableViewIds: string[]): void {
+    registerRenderFeedRootView(this, uiContext, rootViewId)
   }
 
   getClickHandler(): (event: ClickEvent) => void {

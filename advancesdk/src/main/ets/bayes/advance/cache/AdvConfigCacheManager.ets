@@ -54,6 +54,20 @@ export class AdvConfigCacheManager {
     return undefined
   }
 
+  /** 读取缓存中的素材巡检配置。服务端未下发时返回 undefined。 */
+  static materialInspectionConfig(): AdvMaterialInspectionConfig | undefined {
+    const config = AdvConfigCacheManager.sdkConfig()?.material_inspection_config
+    if (!config) {
+      return undefined
+    }
+    return {
+      enable: config.enable ?? 0,
+      exposure_sample_rate: config.exposure_sample_rate ?? 0.01,
+      capture_delay_ms: config.capture_delay_ms ?? 1000,
+      image_max_size: config.image_max_size ?? 500
+    }
+  }
+
   static cacheStrategy(placementId: string, strategy: AdvanceStrategyModel): void {
     const duration = strategy.setting.strategy_cache_duration
     if (!Number.isFinite(duration) || duration <= 0) {

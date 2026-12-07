@@ -50,11 +50,13 @@ function fixture(cached, cacheWriteError, cacheReadError) {
   const context = {};
   const byConstant = {};
   const tkStarts = [];
-  const tkManager = {
-    start() {
-      tkStarts.push({ context: byConstant.context, appId: setting.appId });
-      return new Promise(() => {});
-    }
+  const tkReportManager = {
+    sharedInstance: () => ({
+      start() {
+        tkStarts.push({ context: byConstant.context, appId: setting.appId });
+        return new Promise(() => {});
+      }
+    })
   };
   let descriptors = [];
   const network = {
@@ -85,15 +87,16 @@ function fixture(cached, cacheWriteError, cacheReadError) {
     } },
     './net/AdvanceNetwork': { default: { shared: () => network } },
     './define/AdvanceError': errors,
-    './utils/TKPersistence/AdvTKReportManager': { AdvTKReportManager: { sharedInstance: () => tkManager } },
+    './utils/TKPersistence/AdvTKReportManager': { AdvTKReportManager: tkReportManager },
     './core/adn/AdvanceAdapterRepository': { AdvanceAdapterRepository: {
       loadBuiltInAdapterDescriptors: () => { descriptors = []; },
       syncCustomAdaptersWithAdnList: (list) => { descriptors = list ?? []; }
     } }
   });
   return {
-    sdk, requests, configRequests, logged, setting, context, tkStarts, tkManager, cached: () => cached,
+    sdk, requests, configRequests, logged, setting, context, tkStarts, tkReportManager, cached: () => cached,
     sdkConfig: () => configCache.AdvConfigCacheManager.sdkConfig(),
+    materialInspectionConfig: () => configCache.AdvConfigCacheManager.materialInspectionConfig(),
     descriptors: () => descriptors,
     start: (appId = 'app') => sdk.start(context, appId)
   };
@@ -158,13 +161,14 @@ test('cold request failure is returned to the caller and a subsequent initializa
   assert.equal(f.descriptors(), info.custom_adn_list);
 });
 
-test('a TK startup exception does not block SDK initialization', async () => {
+test('a synchronous TK context lookup exception rejects startup before requesting configuration', async () => {
   const f = fixture(info);
   const error = new Error('application context unavailable to TK');
-  f.tkManager.start = () => { throw error; };
-  assert.equal(await f.start(), undefined);
-  assert.equal(f.logged[0], error);
-  assert.equal(f.descriptors(), info.custom_adn_list);
+  f.tkReportManager.sharedInstance = () => { throw error; };
+  await assert.rejects(f.start(), (failure) => failure === error);
+  assert.equal(f.configRequests.length, 0);
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(f.descriptors(), []);
 });
 
 test('background update failure retains cache without changing initialization success', async () => {
@@ -225,7 +229,8 @@ test('SDK config refresh runs in the background and caches the returned configur
 test('failed SDK config refresh leaves the previous configuration available', async () => {
   const f = fixture(info);
   await f.start();
-  const config = { material_inspection_config: { enable: 1 } };
+  assert.equal(f.materialInspectionConfig(), undefined);
+  const config = { material_inspection_config: { enable: 1, exposure_sample_rate: 0, capture_delay_ms: 0 } };
   f.configRequests[0].resolve(config);
   await flush();
   assert.deepEqual(f.sdkConfig(), config);
@@ -235,6 +240,8 @@ test('failed SDK config refresh leaves the previous configuration available', as
   f.configRequests[1].reject(error);
   await flush();
   assert.deepEqual(f.sdkConfig(), config);
+  assert.deepEqual(f.materialInspectionConfig(),
+    { enable: 1, exposure_sample_rate: 0, capture_delay_ms: 0, image_max_size: 500 });
   assert.equal(f.logged[0], error);
 });
 
@@ -251,6 +258,7 @@ test('SDK config uses the iOS endpoint and returns the original fields without a
   };
   const { default: Network } = load(path.join(advance, 'net/AdvanceNetwork.ets'), {
     '@ohos.net.http': { default: http },
+    '@kit.ArkTS': {},
     '@ohos.bundle.bundleManager': { default: {
       BundleFlag: { GET_BUNDLE_INFO_WITH_APPLICATION: 1 },
       getBundleInfoForSelf: async () => ({ versionName: '1.2.3' })

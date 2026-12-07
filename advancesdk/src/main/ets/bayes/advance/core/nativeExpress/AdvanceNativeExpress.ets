@@ -7,6 +7,7 @@ import { AdvanceAdInfo, AdvanceError, AdvanceAdLoadConfig, BYApp, BYLog } from '
 import { AdvanceCommonNativeExpressAdapterBridge } from '../adn/AdvanceCommonNativeExpressAdapterBridge';
 import { AdvanceAdCacheManager } from '../../cache/AdvanceAdCacheManager';
 import { AdvanceAdType } from '../../model/AdvanceAdInfo';
+import { AdvMaterialCaptureNodeController } from '../../utils/MaterialInspection/AdvMaterialCaptureNodeController';
 
 export class AdvanceNativeExpress extends AdvanceAdBase {
   constructor(option: AdvanceAdLoadConfig) {
@@ -15,6 +16,7 @@ export class AdvanceNativeExpress extends AdvanceAdBase {
   }
 
   private mListener?: AdvanceNativeExpressListener
+  private materialCaptureController?: AdvMaterialCaptureNodeController
 
   // 广告策略加载失败
   protected override loadStrategyFailed(err: AdvanceError): void {
@@ -60,8 +62,15 @@ export class AdvanceNativeExpress extends AdvanceAdBase {
   }
 
   getAdComponent(): NodeController | undefined {
-    let adapter = this.winAdapter as AdvanceCommonNativeExpressAdapter
-    return adapter.adapter_getAdComponent()
+    const adapter = this.winAdapter as AdvanceCommonNativeExpressAdapter
+    const controller = adapter?.adapter_getAdComponent()
+    if (!controller) {
+      return undefined
+    }
+    if (this.materialCaptureController?.adController !== controller) {
+      this.materialCaptureController = new AdvMaterialCaptureNodeController(controller)
+    }
+    return this.materialCaptureController
   }
 
   protected bridge: AdvanceCommonNativeExpressAdapterBridge = {
@@ -98,7 +107,13 @@ export class AdvanceNativeExpress extends AdvanceAdBase {
     },
     nativeExpress_didAdShow: (adapter: AdvanceCommonNativeExpressAdapter) => {
       const supplier = this.matchSupplier(adapter)
-      this.recordAdImpression(supplier)
+      if (this.recordAdImpression(supplier)) {
+        // 截帧时再获取挂载的容器，兼容渠道同步回调曝光。
+        this.startMaterialInspection(supplier, {
+          getComponent: () => this.winAdapter === adapter ? this.materialCaptureController?.getCaptureComponent() :
+            undefined
+        })
+      }
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
     },
@@ -109,6 +124,8 @@ export class AdvanceNativeExpress extends AdvanceAdBase {
       this.mListener?.onAdClick()
     },
     nativeExpress_didAdClose: (adapter: AdvanceCommonNativeExpressAdapter) => {
+      this.finishMaterialInspection()
+      this.materialCaptureController = undefined
       this.mListener?.onAdClose()
       // 销毁各渠道Adapter对象
       this.destroyAdapters()

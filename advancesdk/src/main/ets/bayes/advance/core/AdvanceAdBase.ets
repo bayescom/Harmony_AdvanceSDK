@@ -1,5 +1,7 @@
 import { BYLog } from '../../basic/BYLog'
 import { AdvanceAdLoadConfig } from '../config/AdvanceAdConfig'
+import { AdvanceSetting } from '../config/AdvanceSetting'
+import { AdvanceConstant } from '../define/AdvanceConstant'
 import {
   AdvanceError,
   ADV_ERR_ALL_ADN_FAILED,
@@ -21,10 +23,13 @@ import { AdvanceAdInfo, AdvanceAdType,
   AdvRewardCallbackInfo, AdvRewardVideoModel } from '../model/AdvanceAdInfo'
 import { AdvanceADNManager } from './adn/AdvanceADNManager'
 import { systemDateTime } from '@kit.BasicServicesKit'
+import { window } from '@kit.ArkUI'
 import { BYUtil } from '../../basic/BYUtil'
 import { AdvanceAdCacheManager } from '../cache/AdvanceAdCacheManager'
 import { AdvConfigCacheManager } from '../cache/AdvConfigCacheManager'
 import { AdvFrequencyControlManager } from '../utils/AdvFrequencyControlManager'
+import { AdvMaterialCaptureManager, AdvMaterialCaptureStatus,
+  AdvMaterialCaptureTarget } from '../utils/MaterialInspection/AdvMaterialCaptureManager'
 import { AdvAutoLoadManager } from './autoLoad/AdvAutoLoadManager'
 
 
@@ -39,6 +44,8 @@ export abstract class AdvanceAdBase {
   private errorInfo = new Map<string, object>()
   private currentRequestId: string = '' // 本次广告请求 ID
   private isImpressionCounted: boolean = false
+  protected materialCaptureWindowStage?: window.WindowStage
+  private materialCaptureManager?: AdvMaterialCaptureManager
   private isClickCounted: boolean = false
   private didScheduleAutoLoad: boolean = false
   private loadTimestamp: number = 0 // 发起请求时间戳
@@ -123,12 +130,14 @@ export abstract class AdvanceAdBase {
       AdvFrequencyControlManager.canDisplayAdForSupplier(supplier)
   }
 
-  protected recordAdImpression(supplier: AdvanceSupplierModel): void {
-    if (!this.isImpressionCounted) {
-      this.isImpressionCounted = true
-      AdvFrequencyControlManager.recordValidImpressionForAdspotId(this.adConfig.placementId)
-      AdvFrequencyControlManager.recordValidImpressionForSupplier(supplier)
+  protected recordAdImpression(supplier: AdvanceSupplierModel): boolean {
+    if (this.isImpressionCounted) {
+      return false
     }
+    this.isImpressionCounted = true
+    AdvFrequencyControlManager.recordValidImpressionForAdspotId(this.adConfig.placementId)
+    AdvFrequencyControlManager.recordValidImpressionForSupplier(supplier)
+    return true
   }
 
   protected recordAdClick(supplier: AdvanceSupplierModel): void {
@@ -521,6 +530,93 @@ export abstract class AdvanceAdBase {
       })
     } else { // 客户端回调
       completion(rewardInfo, undefined)
+    }
+  }
+
+  /** 首次曝光时启动采样，图片上传成功后上报巡检信息。 */
+  protected async startMaterialInspection(supplier: AdvanceSupplierModel,
+    componentTarget?: AdvMaterialCaptureTarget): Promise<void> {
+    const stage = this.materialCaptureWindowStage
+    if ((!stage && !componentTarget) || !supplier.sdk_id) {
+      return
+    }
+
+    const exposureTime = systemDateTime.getTime()
+    const requestId = this.currentRequestId
+    const capture = new AdvMaterialCaptureManager()
+    try {
+      const config = AdvConfigCacheManager.materialInspectionConfig()
+      if (config?.enable !== 1) {
+        return
+      }
+      this.materialCaptureManager = capture
+      let target = componentTarget
+      if (!target && stage) {
+        const mainWindow = stage.getMainWindowSync()
+        const context = mainWindow.getUIContext().getHostContext()
+        // 渠道可能使用子窗口展示广告，曝光时确定具体的采样窗口。
+        const captureWindow = context ? await window.getLastWindow(context) : mainWindow
+        target = { window: captureWindow }
+      }
+      if (!target || this.materialCaptureManager !== capture) {
+        return
+      }
+      const result = await capture.startCaptureIfNeeded(target, supplier.sdk_id)
+      if (result.status !== AdvMaterialCaptureStatus.uploaded || !result.sampleId) {
+        return
+      }
+      const error = await this.reportMaterialInspection(supplier, result.sampleId, result.urls, exposureTime, requestId)
+      if (error) {
+        BYLog.error(TAG + '素材巡检上报失败 ' + error.toString())
+      }
+    } catch (error) {
+      BYLog.printE(error)
+    } finally {
+      if (this.materialCaptureManager === capture) {
+        this.materialCaptureManager = undefined
+      }
+    }
+  }
+
+  /** 广告结束后停止后续截帧。组件仍会处理和上传已采到的帧。 */
+  protected finishMaterialInspection(): void {
+    this.materialCaptureManager?.finishCapture()
+    this.materialCaptureManager = undefined
+    this.materialCaptureWindowStage = undefined
+  }
+
+  /**
+   * 上报素材巡检信息。
+   * @param supplier 产生曝光的渠道
+   * @param sampleId 巡检样本 ID
+   * @param imageUrls 图片上传成功后返回的 URL
+   * @param exposureTime 曝光的毫秒时间戳
+   * @param requestId 曝光时对应的广告请求 ID
+   * @returns 成功时返回 undefined，失败时返回 AdvanceError。
+   */
+  protected async reportMaterialInspection(supplier: AdvanceSupplierModel, sampleId: string, imageUrls: string[],
+    exposureTime: number, requestId: string = this.currentRequestId): Promise<AdvanceError | undefined> {
+    const parameters: Record<string, string | number | string[]> = {
+      'appid': AdvanceSetting.get().appId,
+      'sdk_version': AdvanceConstant.ADV_SDK_VERSION_NAME,
+      'placement_id': this.adConfig.placementId,
+      'adn_channel_id': supplier.id,
+      'adn_source_id': supplier.sdk_id,
+      'adn_adspot_id': supplier.adspotid,
+      'request_id': requestId,
+      'cached_reqid': supplier.cachedReqId ?? '',
+      'sample_id': sampleId,
+      'exposure_timestamp': exposureTime,
+      'image_urls': imageUrls
+    }
+    try {
+      const obj: ESObject = await AdvanceNetwork.shared().reportMaterialInspection(parameters)
+      if (obj.code == 1) {
+        return undefined
+      }
+      return new AdvanceError(obj.code, obj.msg)
+    } catch (error) {
+      return error as AdvanceError
     }
   }
 }

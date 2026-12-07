@@ -79,7 +79,8 @@ export class AdvanceInterstitial extends AdvanceAdBase {
     if (!windowStage) {
       windowStage = BYApp.getWindowStage()
     }
-    adapter.adapter_showAd(windowStage)
+    this.materialCaptureWindowStage = windowStage
+    adapter?.adapter_showAd(windowStage)
   }
 
   protected bridge: AdvanceCommonInterstitialAdapterBridge = {
@@ -101,7 +102,9 @@ export class AdvanceInterstitial extends AdvanceAdBase {
     },
     interstitial_didAdShow: (adapter: AdvanceCommonInterstitialAdapter) => {
       const supplier = this.matchSupplier(adapter)
-      this.recordAdImpression(supplier)
+      if (this.recordAdImpression(supplier)) {
+        this.startMaterialInspection(supplier)
+      }
       this.reportAdnTask(AdvanceAdnReportTKEventType.exposed, supplier)
       this.mListener?.onAdShow()
     },
@@ -119,6 +122,7 @@ export class AdvanceInterstitial extends AdvanceAdBase {
       this.mListener?.onAdClick()
     },
     interstitial_didAdClose: (adapter: AdvanceCommonInterstitialAdapter) => {
+      this.finishMaterialInspection()
       this.mListener?.onAdClose()
       // 销毁各渠道Adapter对象
       this.destroyAdapters()
