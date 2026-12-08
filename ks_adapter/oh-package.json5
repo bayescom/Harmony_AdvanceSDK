@@ -6,7 +6,7 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "ksadsdk": "file:libs/KSAdSDK-3.0.10.har",
+    "ksadsdk": "file:libs/KSAdSDK-3.0.15.har",
     "advancesdk": "file:../advancesdk"
   }
 }

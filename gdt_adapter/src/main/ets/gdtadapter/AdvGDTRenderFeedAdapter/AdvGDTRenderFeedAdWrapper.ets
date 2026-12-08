@@ -1,7 +1,7 @@
 import { AdvanceRenderFeedAdWrapper, registerRenderFeedRootView } from 'advancesdk';
 import { NodeController } from '@kit.ArkUI';
 import { GDTAdPattern, GDTManualAd } from '@gdt/gdt-union-sdk';
-import { GDTAdData } from '@gdt/gdt-union-sdk/src/main/ets/e/g/l2';
+import { GDTAdData } from '@gdt/gdt-union-sdk/src/main/ets/e/g/q2';
 
 export class AdvGDTRenderFeedAdWrapper implements AdvanceRenderFeedAdWrapper {
   ad: GDTManualAd
